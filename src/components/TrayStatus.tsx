@@ -26,6 +26,19 @@ const tabs = [
   { id: "logs", label: "最近动态" },
 ] as const;
 
+// Keep the user's view when the idle popover WebView is recreated.
+function readTrayView(): { tab: TrayTab; onlyEnabled: boolean } {
+  try {
+    const saved = JSON.parse(localStorage.getItem("homenet:tray-view") || "null");
+    return {
+      tab: tabs.find((item) => item.id === saved?.tab)?.id ?? "overview",
+      onlyEnabled: saved?.onlyEnabled === true,
+    };
+  } catch {
+    return { tab: "overview", onlyEnabled: false };
+  }
+}
+
 function ServiceRow({
   service,
   onOpen,
@@ -63,7 +76,8 @@ function ServiceRow({
 
 export default function TrayStatus() {
   useTheme();
-  const [tab, setTab] = useState<TrayTab>("overview");
+  const [view, setView] = useState(readTrayView);
+  const { tab, onlyEnabled } = view;
   const [snapshot, setSnapshot] = useState<TraySnapshot | null>(null);
   const [active, setActive] = useState(!currentTauriWindow());
   const [loading, setLoading] = useState(false);
@@ -71,7 +85,13 @@ export default function TrayStatus() {
   const [actionError, setActionError] = useState("");
   const [updatedAt, setUpdatedAt] = useState("");
   const [copied, setCopied] = useState("");
-  const [onlyEnabled, setOnlyEnabled] = useState(false);
+  useEffect(() => {
+    try {
+      localStorage.setItem("homenet:tray-view", JSON.stringify(view));
+    } catch {
+      // The current popover can still use the selection without persistence.
+    }
+  }, [view]);
   const busy = useRef(false);
   const alive = useRef(false);
 
@@ -120,7 +140,7 @@ export default function TrayStatus() {
     function escape(event: KeyboardEvent) {
       if (event.key === "Escape") {
         void appWindow
-          ?.hide()
+          ?.close()
           .catch(() => setActionError("收起失败，请点击窗口外部重试。"));
       }
     }
@@ -243,7 +263,7 @@ export default function TrayStatus() {
             aria-selected={tab === item.id}
             aria-controls="tray-panel"
             tabIndex={tab === item.id ? 0 : -1}
-            onClick={() => setTab(item.id)}
+            onClick={() => setView({ ...view, tab: item.id })}
             onKeyDown={(event) => {
               if (
                 !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)
@@ -260,7 +280,7 @@ export default function TrayStatus() {
                         (event.key === "ArrowRight" ? 1 : -1) +
                         tabs.length) %
                       tabs.length;
-              setTab(tabs[next].id);
+              setView({ ...view, tab: tabs[next].id });
               document.getElementById(`tab-${tabs[next].id}`)?.focus();
             }}
           >
@@ -372,7 +392,7 @@ export default function TrayStatus() {
                 </small>
                 <ChevronRight size={13} />
               </button>
-              <button onClick={() => setTab("services")}>
+              <button onClick={() => setView({ ...view, tab: "services" })}>
                 <Waypoints size={17} />
                 <span>连接服务</span>
                 <small>
@@ -394,13 +414,13 @@ export default function TrayStatus() {
               <div className="filter-tabs">
                 <button
                   aria-pressed={!onlyEnabled}
-                  onClick={() => setOnlyEnabled(false)}
+                  onClick={() => setView({ ...view, onlyEnabled: false })}
                 >
                   全部 {snapshot?.services.length ?? ""}
                 </button>
                 <button
                   aria-pressed={onlyEnabled}
-                  onClick={() => setOnlyEnabled(true)}
+                  onClick={() => setView({ ...view, onlyEnabled: true })}
                 >
                   已启用 {snapshot ? enabledServices.length : ""}
                 </button>

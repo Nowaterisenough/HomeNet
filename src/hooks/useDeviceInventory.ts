@@ -11,13 +11,15 @@ const inventory = createDeviceInventory({
     invokeCommand<DeviceDdnsConfig[]>("list_device_ddns_configs"),
 });
 
-// Owned by App, not the page: changing tabs never starts another scan or timer.
-export function useDeviceInventory() {
+// The cache outlives its polling subscription when navigating between pages.
+export function useDeviceInventory(poll: boolean) {
   const state = useSyncExternalStore(
     inventory.subscribe,
     inventory.getSnapshot,
   );
-  useEffect(() => whilePageVisible(inventory.start), []);
+  useEffect(() => {
+    if (poll) return whilePageVisible(inventory.start);
+  }, [poll]);
   const devices = useMemo(
     () => withBoundDevices(state.devices, state.configs),
     [state.devices, state.configs],

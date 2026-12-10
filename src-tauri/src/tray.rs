@@ -2,6 +2,7 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
+use tokio_util::sync::CancellationToken;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -13,10 +14,12 @@ const TRAY_TOOLTIP: &str = "HomeNet";
 const POPOVER_LABEL: &str = "tray-status";
 const POPOVER_WIDTH: f64 = 460.0;
 const POPOVER_HEIGHT: f64 = 600.0;
+const POPOVER_RETENTION: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 struct TrayState {
     popover_action: Mutex<()>,
+    idle_timer: Mutex<Option<CancellationToken>>,
     blurred_at: Mutex<Option<Instant>>,
     pending_page: Mutex<Option<String>>,
 }
@@ -51,7 +54,7 @@ fn tray_icon_action(event: &TrayIconEvent) -> TrayIconAction {
 
 pub(crate) fn show_main_window(app: &AppHandle) {
     if let Some(popover) = app.get_webview_window(POPOVER_LABEL) {
-        let _ = popover.hide();
+        let _ = hide_popover(&popover);
     }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
@@ -118,6 +121,57 @@ fn popover_position(
     PhysicalPosition::new(x.round() as i32, y.round() as i32)
 }
 
+fn hide_popover(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    window.hide()?;
+    let app = window.app_handle().clone();
+    let state = app.state::<TrayState>();
+    let mut timer = state.idle_timer.lock().unwrap();
+    if timer.is_some() {
+        return Ok(());
+    }
+    let token = CancellationToken::new();
+    *timer = Some(token.clone());
+    drop(timer);
+    tauri::async_runtime::spawn(async move {
+        tokio::select! {
+            _ = token.cancelled() => return,
+            _ = tokio::time::sleep(POPOVER_RETENTION) => {}
+        }
+        tauri::async_runtime::spawn_blocking(move || retire_popover(&app, token));
+    });
+    Ok(())
+}
+
+fn retire_popover(app: &AppHandle, token: CancellationToken) {
+    let state = app.state::<TrayState>();
+    let _action = state.popover_action.lock().unwrap();
+    if token.is_cancelled() {
+        return;
+    }
+    state.idle_timer.lock().unwrap().take();
+    let Some(window) = app.get_webview_window(POPOVER_LABEL) else {
+        return;
+    };
+    if !matches!(window.is_visible(), Ok(false)) {
+        return;
+    }
+
+    // destroy() queues a native event. The next open must wait until Tauri
+    // removes the old label. Wait on the worker, leaving the UI thread free.
+    let (done, destroyed) = std::sync::mpsc::channel();
+    window.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            let _ = done.send(());
+        }
+    });
+    if let Err(error) = window.destroy() {
+        crate::config::add_log("warn", "托盘", &error.to_string());
+        return;
+    }
+    drop(window);
+    let _ = destroyed.recv();
+}
+
 fn show_popover(
     app: &AppHandle,
     anchor: Option<(Rect, PhysicalPosition<f64>)>,
@@ -167,6 +221,9 @@ fn show_popover(
     } else {
         window.center()?;
     }
+    if let Some(timer) = app.state::<TrayState>().idle_timer.lock().unwrap().take() {
+        timer.cancel();
+    }
     window.show()?;
     window.set_focus()?;
     Ok(())
@@ -179,7 +236,7 @@ fn toggle_popover(
 ) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(POPOVER_LABEL) {
         if window.is_visible()? {
-            return window.hide();
+            return hide_popover(&window);
         }
     }
     // Clicking the icon can blur/hide the window before the mouse-up event arrives.
@@ -224,12 +281,12 @@ fn create_popover(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
                     .blurred_at
                     .lock()
                     .unwrap() = Some(Instant::now());
-                let _ = popover_handle.hide();
+                let _ = hide_popover(&popover_handle);
             }
         }
         tauri::WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
-            let _ = popover_handle.hide();
+            let _ = hide_popover(&popover_handle);
         }
         _ => {}
     });

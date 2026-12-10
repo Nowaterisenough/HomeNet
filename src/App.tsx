@@ -78,7 +78,7 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [runtimeAvailable, setRuntimeAvailable] = useState(false);
   const [lastRefresh, setLastRefresh] = useState("");
-  const inventory = useDeviceInventory();
+  const inventory = useDeviceInventory(page === "overview" || page === "devices");
   const deviceSummary = {
     online: inventory.devices.filter((device) => device.online).length,
     total: inventory.devices.length,

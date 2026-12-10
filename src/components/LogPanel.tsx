@@ -1,5 +1,5 @@
 import { pollWhileVisible } from "../lib/visiblePolling";
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw, Trash2 } from "lucide-react";
 import { invokeCommand } from "../lib/tauri";
 import type { LogEntry } from "../types";
@@ -31,49 +31,74 @@ function formatTime(timeStr: string): string {
   }
 }
 
-export default function LogPanel() {
+interface LogChanges {
+  reset: boolean;
+  entries: LogEntry[];
+  total: number;
+}
+
+export default memo(function LogPanel() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [levelFilter, setLevelFilter] = useState("全部级别");
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+
+  const cursor = useRef<string | null>(null);
+  const pending = useRef<Promise<void> | null>(null);
+  const clearing = useRef(false);
 
   const filteredLogs = useMemo(() => {
     if (levelFilter === "全部级别") return logs;
     return logs.filter((log) => log.level.toUpperCase() === levelFilter);
   }, [levelFilter, logs]);
 
-  async function loadLogs() {
-    setRefreshing(true);
-    try {
-      const data = await invokeCommand<LogEntry[]>("get_recent_logs");
-      setLogs(data.slice().reverse());
-      setError("");
-    } catch (failure) {
-      setError(`读取日志失败：${String(failure)}`);
-    } finally {
-      setRefreshing(false);
-    }
+  function loadLogs(showProgress = false) {
+    if (clearing.current || pending.current) return;
+    if (showProgress) setRefreshing(true);
+    pending.current = invokeCommand<LogChanges>("get_log_changes", {
+      afterId: cursor.current,
+    })
+      .then(({ entries, reset, total }) => {
+        if (reset || entries.length) {
+          cursor.current = entries[0]?.id ?? null;
+          setLogs((previous) =>
+            reset ? entries : entries.concat(previous).slice(0, total),
+          );
+        }
+        setError("");
+      })
+      .catch((failure) => setError(`读取日志失败：${String(failure)}`))
+      .finally(() => {
+        pending.current = null;
+        if (showProgress && !clearing.current) setRefreshing(false);
+      });
   }
 
   async function clearLogs() {
+    if (clearing.current) return;
+    clearing.current = true;
     setRefreshing(true);
     try {
+      await pending.current;
       await invokeCommand("clear_logs");
+      cursor.current = null;
       setLogs([]);
       setError("");
     } catch (failure) {
       setError(`清空日志失败：${String(failure)}`);
     } finally {
+      clearing.current = false;
       setRefreshing(false);
     }
   }
 
   useEffect(() => {
-    window.addEventListener("homenet:logs-refresh", loadLogs);
-    const stop = pollWhileVisible(loadLogs, 5000);
+    const refresh = () => loadLogs();
+    window.addEventListener("homenet:logs-refresh", refresh);
+    const stop = pollWhileVisible(refresh, 5000);
     return () => {
       stop();
-      window.removeEventListener("homenet:logs-refresh", loadLogs);
+      window.removeEventListener("homenet:logs-refresh", refresh);
     };
   }, []);
 
@@ -106,7 +131,7 @@ export default function LogPanel() {
             className="btn btn-secondary"
             type="button"
             disabled={refreshing}
-            onClick={loadLogs}
+            onClick={() => loadLogs(true)}
           >
             <RefreshCw
               className={refreshing ? "spinning" : undefined}
@@ -146,4 +171,4 @@ export default function LogPanel() {
       </div>
     </section>
   );
-}
+});

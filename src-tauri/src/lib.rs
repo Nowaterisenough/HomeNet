@@ -97,6 +97,7 @@ pub fn run() {
             commands::test_webdav_service,
             commands::select_webdav_directory,
             commands::get_recent_logs,
+            commands::get_log_changes,
             commands::clear_logs,
             commands::restart_app,
             commands::get_auto_start,

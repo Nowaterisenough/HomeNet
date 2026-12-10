@@ -100,7 +100,7 @@ const requiredChecks = [
   ["src/components/WebDavPanel.tsx", "Argon2id"],
   [
     "src/components/LogPanel.tsx",
-    'invokeCommand<LogEntry[]>("get_recent_logs")',
+    'invokeCommand<LogChanges>("get_log_changes",',
   ],
   ["src/components/EditorDrawer.tsx", 'aria-modal="true"'],
   [

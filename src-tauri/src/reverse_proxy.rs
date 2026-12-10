@@ -21,7 +21,7 @@ struct ActiveListener {
     signature: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct RouteRule {
     id: String,
     domain: String,
@@ -457,6 +457,7 @@ async fn relay_to_backend<S>(
         return;
     }
 
+    drop(initial_bytes);
     if let Err(e) = tokio::io::copy_bidirectional(&mut client, &mut backend).await {
         add_log(
             "debug",
@@ -469,7 +470,7 @@ async fn relay_to_backend<S>(
     }
 }
 
-async fn handle_http_stream<S>(mut client: S, routes: Vec<RouteRule>, source: &str)
+async fn handle_http_stream<S>(mut client: S, routes: Arc<[RouteRule]>, source: &str)
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -481,19 +482,19 @@ where
         }
     };
 
-    let Some(route) = find_route(&routes, &host).cloned() else {
+    let Some(route) = find_route(&routes, &host) else {
         send_http_response(client, "404 Not Found", "no reverse proxy rule for host").await;
         return;
     };
 
-    relay_to_backend(client, preamble, &route, source).await;
+    relay_to_backend(client, preamble, route, source).await;
 }
 
-async fn handle_http_client(client: TcpStream, routes: Vec<RouteRule>) {
+async fn handle_http_client(client: TcpStream, routes: Arc<[RouteRule]>) {
     handle_http_stream(client, routes, "HTTP").await;
 }
 
-async fn handle_https_client(mut client: TcpStream, routes: Vec<RouteRule>) {
+async fn handle_https_client(mut client: TcpStream, routes: Arc<[RouteRule]>) {
     let (preamble, sni) = match read_tls_preamble(&mut client).await {
         Ok(value) => value,
         Err(e) => {
@@ -502,7 +503,7 @@ async fn handle_https_client(mut client: TcpStream, routes: Vec<RouteRule>) {
         }
     };
 
-    let Some(route) = find_route(&routes, &sni).cloned() else {
+    let Some(route) = find_route(&routes, &sni) else {
         add_log(
             "debug",
             "反代",
@@ -511,12 +512,12 @@ async fn handle_https_client(mut client: TcpStream, routes: Vec<RouteRule>) {
         return;
     };
 
-    relay_to_backend(client, preamble, &route, "HTTPS-PASSTHROUGH").await;
+    relay_to_backend(client, preamble, route, "HTTPS-PASSTHROUGH").await;
 }
 
 async fn handle_https_terminated_client(
     client: TcpStream,
-    routes: Vec<RouteRule>,
+    routes: Arc<[RouteRule]>,
     acceptor: TlsAcceptor,
 ) {
     let tls_stream = match acceptor.accept(client).await {
@@ -532,7 +533,7 @@ async fn handle_https_terminated_client(
 async fn accept_loop(
     listener: TcpListener,
     mode: String,
-    routes: Vec<RouteRule>,
+    routes: Arc<[RouteRule]>,
     tls_acceptor: Option<TlsAcceptor>,
     cancel: CancellationToken,
 ) {
@@ -542,7 +543,7 @@ async fn accept_loop(
             result = listener.accept() => {
                 match result {
                     Ok((client, _remote_addr)) => {
-                        let routes = routes.clone();
+                        let routes = Arc::clone(&routes);
                         match mode.as_str() {
                             "https-passthrough" => {
                                 tokio::spawn(handle_https_client(client, routes));
@@ -696,10 +697,16 @@ impl ReverseProxyManager {
             match TcpListener::bind(&listen_endpoint).await {
                 Ok(listener) => {
                     let cancel = CancellationToken::new();
+                    for route in &routes {
+                        results.push(ReverseProxyApplyResult {
+                            rule_id: route.id.clone(),
+                            status: "正常".into(),
+                        });
+                    }
                     tokio::spawn(accept_loop(
                         listener,
-                        mode.clone(),
-                        routes.clone(),
+                        mode,
+                        routes.into(),
                         tls_acceptor,
                         cancel.clone(),
                     ));
@@ -710,12 +717,6 @@ impl ReverseProxyManager {
                         "反代",
                         &format!("reverse proxy listener [{}] started", listen_endpoint),
                     );
-                    for route in routes {
-                        results.push(ReverseProxyApplyResult {
-                            rule_id: route.id,
-                            status: "正常".into(),
-                        });
-                    }
                 }
                 Err(e) => {
                     let status = if e.kind() == std::io::ErrorKind::AddrInUse {
@@ -764,6 +765,41 @@ mod tests {
         assert!(rule_requires_local_certificate("manual"));
         assert!(!rule_requires_local_certificate("passthrough"));
         assert!(!rule_requires_local_certificate("off"));
+    }
+
+    #[tokio::test]
+    async fn concurrent_host_routes_forward_to_their_own_backends() {
+        async fn exchange(backend: TcpListener, host: &str, routes: Arc<[RouteRule]>) {
+            let (mut client, incoming) = tokio::io::duplex(1024);
+            let proxy = handle_http_stream(incoming, routes, "HTTP");
+            let request = format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n");
+            let server = async {
+                let (mut connection, _) = backend.accept().await.unwrap();
+                let mut received = vec![0; request.len()];
+                connection.read_exact(&mut received).await.unwrap();
+                assert_eq!(received, request.as_bytes());
+                connection.write_all(host.as_bytes()).await.unwrap();
+            };
+            let caller = async {
+                client.write_all(request.as_bytes()).await.unwrap();
+                client.shutdown().await.unwrap();
+                let mut response = String::new();
+                client.read_to_string(&mut response).await.unwrap();
+                assert_eq!(response, host);
+            };
+            tokio::join!(proxy, server, caller);
+        }
+
+        let first = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let second = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let route = |host: &str, listener: &TcpListener| rule_to_route(&ReverseProxyRule {
+            domain: host.into(), backend_ip: "127.0.0.1".into(),
+            backend_port: listener.local_addr().unwrap().port(), ..Default::default()
+        });
+        let routes: Arc<[_]> = [route("a.test", &first), route("b.test", &second)].into();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(exchange(first, "a.test", routes.clone()), exchange(second, "b.test", routes));
+        }).await.unwrap();
     }
 
     #[tokio::test]

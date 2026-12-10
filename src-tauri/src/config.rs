@@ -974,6 +974,29 @@ pub fn get_logs(limit: usize) -> Vec<LogEntry> {
     }
 }
 
+/// Entries are newest first, as displayed in the log panel. `total` also
+/// tells the client how many older rows to keep after ring-buffer eviction.
+#[derive(Serialize)]
+pub struct LogChanges {
+    reset: bool,
+    entries: Vec<LogEntry>,
+    total: usize,
+}
+
+fn log_changes(logs: &VecDeque<LogEntry>, after_id: Option<&str>) -> LogChanges {
+    let after = after_id.and_then(|id| logs.iter().rposition(|entry| entry.id == id));
+    LogChanges {
+        reset: after.is_none(),
+        entries: logs.range(after.map_or(0, |index| index + 1)..).rev().cloned().collect(),
+        total: logs.len(),
+    }
+}
+
+pub fn get_log_changes(after_id: Option<&str>) -> Result<LogChanges, String> {
+    let logs = get_log_buffer().lock().map_err(|e| e.to_string())?;
+    Ok(log_changes(&logs, after_id))
+}
+
 pub(crate) fn latest_ddns_update_time() -> String {
     let Ok(logs) = get_log_buffer().lock() else {
         return "暂无".into();
@@ -1001,6 +1024,31 @@ pub fn clear_logs() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_cursor_returns_only_new_rows_and_recovers_after_eviction_or_clear() {
+        let entry = |id: &str| LogEntry {
+            id: id.into(), time: String::new(), level: String::new(),
+            module: String::new(), message: String::new(),
+        };
+        let mut logs = VecDeque::from([entry("b"), entry("c"), entry("d")]);
+        let update = log_changes(&logs, Some("b"));
+        assert!(!update.reset);
+        assert_eq!(update.total, 3);
+        assert_eq!(update.entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["d", "c"]);
+        let unchanged = log_changes(&logs, Some("d"));
+        assert!(!unchanged.reset && unchanged.entries.is_empty());
+        for cursor in [None, Some("evicted")] {
+            let snapshot = log_changes(&logs, cursor);
+            assert!(snapshot.reset);
+            assert_eq!(snapshot.entries.len(), 3);
+            assert_eq!(snapshot.entries[0].id, "d");
+        }
+        logs.clear();
+        let cleared = log_changes(&logs, Some("d"));
+        assert!(cleared.reset && cleared.entries.is_empty());
+        assert_eq!(cleared.total, 0);
+    }
 
     #[test]
     fn legacy_records_show_only_a_previously_confirmed_dns_value() {

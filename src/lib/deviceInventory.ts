@@ -34,7 +34,7 @@ export function createDeviceInventory(source: InventorySource) {
   };
   const subscribers = new Set<() => void>();
   let pending: Promise<void> | null = null;
-  let requested = false;
+  let lastRefresh: number | null = null;
   let configGeneration = 0;
   let owners = 0;
   let stopTimer: (() => void) | undefined;
@@ -66,7 +66,7 @@ export function createDeviceInventory(source: InventorySource) {
 
   function refresh() {
     if (pending) return pending;
-    requested = true;
+    lastRefresh = (source.now ?? Date.now)();
     publish({ loading: true });
     pending = (async () => {
       // Configurations can appear immediately, even while LAN discovery is still pending.
@@ -75,10 +75,11 @@ export function createDeviceInventory(source: InventorySource) {
         (async () => {
           try {
             const devices = await source.loadDevices();
+            lastRefresh = (source.now ?? Date.now)();
             publish({
               devices: mergeDiscoveredDevices(state.devices, devices),
               devicesLoaded: true,
-              lastScan: (source.now ?? Date.now)(),
+              lastScan: lastRefresh,
               deviceError: "",
             });
           } catch (error) {
@@ -108,10 +109,7 @@ export function createDeviceInventory(source: InventorySource) {
     start() {
       if (owners++ === 0) {
         const now = (source.now ?? Date.now)();
-        if (
-          !requested ||
-          (state.lastScan !== null && now - state.lastScan >= DEVICE_REFRESH_INTERVAL_MS)
-        ) {
+        if (lastRefresh === null || now - lastRefresh >= DEVICE_REFRESH_INTERVAL_MS) {
           void refresh();
         }
         stopTimer = schedule(() => {

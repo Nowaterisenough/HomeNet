@@ -73,7 +73,7 @@ const checks = [
   ["src/components/WebDavPanel.tsx", "账号管理"],
   [
     "src/components/LogPanel.tsx",
-    'invokeCommand<LogEntry[]>("get_recent_logs")',
+    'invokeCommand<LogChanges>("get_log_changes",',
   ],
   ["src/components/RuntimeSettingsPanel.tsx", "检查更新"],
   ["src/components/UpdateConfirmDialog.tsx", 'role="dialog"'],

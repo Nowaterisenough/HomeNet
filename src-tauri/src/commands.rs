@@ -2272,6 +2272,11 @@ pub async fn get_recent_logs(limit: Option<usize>) -> Result<Vec<LogEntry>, Stri
 }
 
 #[tauri::command]
+pub async fn get_log_changes(after_id: Option<String>) -> Result<crate::config::LogChanges, String> {
+    crate::config::get_log_changes(after_id.as_deref())
+}
+
+#[tauri::command]
 pub async fn clear_logs() -> Result<(), String> {
     crate::config::clear_logs();
     add_log("info", "日志", "日志已清空");
