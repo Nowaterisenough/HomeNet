@@ -160,32 +160,55 @@ svg {
   transform: translateX(-50%);
   display: flex;
   justify-content: center;
-  gap: 2px;
+  padding: 2px;
   min-width: 0;
+  font: 400 12.5px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+}
+.navigation-indicator {
+  position: absolute;
+  inset: 2px auto 2px 0;
+  width: 0;
+  border-radius: 6px;
+  pointer-events: none;
+  transition: opacity .15s;
+  background: light-dark(#fff, rgb(255 255 255 / 15%));
+  box-shadow: 0 1px 2px light-dark(rgb(0 0 0 / 14%), rgb(0 0 0 / 30%)),
+    inset 0 0.5px 0 light-dark(transparent, rgb(255 255 255 / 8%)),
+    0 0 0 0.5px light-dark(rgb(0 0 0 / 8%), transparent);
+}
+.navigation-indicator[data-visible="false"] {
+  opacity: 0;
 }
 .app-navigation button {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 5px 12px;
+  height: 24px;
+  padding: 0 12px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 6px;
   background: transparent;
-  color: var(--color-text-muted);
+  color: light-dark(#63636b, #a1a1aa);
   white-space: nowrap;
+  transition: color .18s cubic-bezier(.2, .8, .2, 1), transform .14s cubic-bezier(.2, .8, .2, 1);
 }
 .app-navigation button > svg {
   display: none;
 }
-.app-navigation button:hover,
+.app-navigation button:hover:not([aria-current]) {
+  color: var(--color-text-secondary);
+}
+.app-navigation button:active {
+  transform: scale(.96);
+}
 .chrome-action:hover {
   background: var(--color-soft);
   color: var(--color-text-primary);
 }
 .app-navigation button[aria-current="page"] {
-  background: var(--color-selected);
-  color: var(--color-text-primary);
+  color: light-dark(#1c1c21, #ededf1);
 }
 .titlebar-actions {
   margin-left: auto;
@@ -283,7 +306,7 @@ svg {
   padding: 12px 18px 20px;
   overflow: auto;
   scroll-behavior: smooth;
-  animation: page-enter 0.22s ease-out;
+  animation: page-enter .24s cubic-bezier(.2, .8, .2, 1);
 }
 .page-heading {
   display: flex;
@@ -663,8 +686,8 @@ svg {
 }
 @keyframes page-enter {
   from {
-    opacity: 0.7;
-    transform: translateY(4px);
+    opacity: 0;
+    transform: translateY(5px);
   }
   to {
     opacity: 1;
@@ -707,7 +730,8 @@ svg {
     padding-block: 12px;
   }
   .app-navigation {
-    position: static;
+    position: relative;
+    left: auto;
     transform: none;
     order: 4;
     flex-basis: 100%;
@@ -732,7 +756,7 @@ svg {
     padding: 10px 12px 16px;
   }
   .app-navigation button {
-    padding: 6px 8px;
+    padding-inline: 8px;
     font-size: 12px;
   }
   .page-heading {

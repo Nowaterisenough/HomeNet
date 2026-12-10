@@ -6,6 +6,7 @@ import LogPanel from "./components/LogPanel";
 import ReverseProxyPanel from "./components/ReverseProxyPanel";
 import RuntimeSettingsPanel from "./components/RuntimeSettingsPanel";
 import NetworkOverview from "./components/NetworkOverview";
+import NavigationIndicator from "./components/NavigationIndicator";
 import PageHeading from "./components/PageHeading";
 import {
   ArrowLeftRight,
@@ -445,6 +446,7 @@ export default function App() {
           <strong>HomeNet</strong>
         </div>
         <nav className="app-navigation" aria-label="主导航">
+          <NavigationIndicator page={page} />
           {navigation.map((item) => (
             <button
               key={item.id}
