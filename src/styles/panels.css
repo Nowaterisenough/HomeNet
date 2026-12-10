@@ -1060,6 +1060,27 @@ input:disabled {
 .about-actions {
   gap: 14px;
 }
+.settings-update-row dd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: 1;
+  min-width: 0;
+  gap: 14px;
+}
+.settings-update-row .text-button,
+.settings-update-row dt {
+  flex-shrink: 0;
+}
+.update-message {
+  overflow-wrap: anywhere;
+}
+.update-success {
+  color: var(--color-success);
+}
+.update-error {
+  color: var(--color-error);
+}
 .preference-help {
   position: relative;
 }

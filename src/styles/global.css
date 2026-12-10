@@ -287,16 +287,11 @@ svg {
   background: var(--color-primary);
   color: var(--color-on-primary);
 }
-.update-status {
+.runtime-error {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.update-success {
-  color: var(--color-success);
-}
-.update-error {
   color: var(--color-error);
 }
 .main-content {

@@ -73,6 +73,8 @@ interface RuntimeSettingsPanelProps {
   autoUpdateCheckSaving: boolean;
   updateChecking: boolean;
   updateInstalling: boolean;
+  updateStatusMessage: string;
+  updateStatusType: "normal" | "success" | "error";
   restarting: boolean;
   availableUpdateVersion: string;
   onToggleAutostart: (enabled: boolean) => void;
@@ -92,6 +94,8 @@ export default function RuntimeSettingsPanel({
   autoUpdateCheckSaving,
   updateChecking,
   updateInstalling,
+  updateStatusMessage,
+  updateStatusType,
   restarting,
   availableUpdateVersion,
   onToggleAutostart,
@@ -148,18 +152,26 @@ export default function RuntimeSettingsPanel({
             <button
               className="text-button"
               type="button"
-              disabled={updateBusy}
-              onClick={onUpdateAction}
-            >
-              {updateButtonLabel}
-            </button>
-            <button
-              className="text-button"
-              type="button"
               disabled={updateBusy || autoStartSaving || autoUpdateCheckSaving}
               onClick={onRestart}
             >
               {restarting ? "正在重启" : "重启"}
+            </button>
+          </dd>
+        </div>
+        <div className="settings-update-row">
+          <dt>检查更新</dt>
+          <dd>
+            <span role="status" className={`update-message update-${updateStatusType}`}>
+              {updateStatusMessage}
+            </span>
+            <button
+              className="text-button"
+              type="button"
+              disabled={updateBusy}
+              onClick={onUpdateAction}
+            >
+              {updateButtonLabel}
             </button>
           </dd>
         </div>

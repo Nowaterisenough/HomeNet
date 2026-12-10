@@ -100,6 +100,7 @@ export default function App() {
   const [updateStatusType, setUpdateStatusType] = useState<
     "normal" | "success" | "error"
   >("normal");
+  const [runtimeError, setRuntimeError] = useState("");
   const updateBusyRef = useRef(false);
 
   async function loadRuntimeStatus(allowCached = false) {
@@ -166,29 +167,27 @@ export default function App() {
     const previous = autoStartEnabled;
     setAutoStartEnabled(enabled);
     setAutoStartSaving(true);
+    setRuntimeError("");
 
     try {
       await invokeCommand("set_auto_start", { enabled });
       notifyLogsChanged();
     } catch (error) {
       setAutoStartEnabled(previous);
-      setUpdateStatusMessage(`设置开机自启动失败：${String(error)}`);
-      setUpdateStatusType("error");
+      setRuntimeError(`设置开机自启动失败：${String(error)}`);
     } finally {
       setAutoStartSaving(false);
     }
   }
 
   async function toggleAutoUpdateCheck(enabled: boolean) {
-    const previous = autoUpdateCheckEnabled;
-    setAutoUpdateCheckEnabled(enabled);
     setAutoUpdateCheckSaving(true);
 
     try {
       await invokeCommand("set_auto_update_check", { enabled });
+      setAutoUpdateCheckEnabled(enabled);
       notifyLogsChanged();
     } catch (error) {
-      setAutoUpdateCheckEnabled(previous);
       setUpdateStatusMessage(`设置自动检查更新失败：${String(error)}`);
       setUpdateStatusType("error");
     } finally {
@@ -196,36 +195,23 @@ export default function App() {
     }
   }
 
-  async function checkAppUpdate(
-    automatic = false,
-  ): Promise<AppUpdateResult | null> {
+  async function checkAppUpdate(): Promise<AppUpdateResult | null> {
     if (updateBusyRef.current) return null;
     updateBusyRef.current = true;
     setUpdateChecking(true);
-    if (!automatic) {
-      setUpdateStatusType("normal");
-      setUpdateStatusMessage("正在检查更新");
-    }
+    setUpdateStatusType("normal");
+    setUpdateStatusMessage("正在检查更新");
 
     try {
       const result = await invokeCommand<AppUpdateResult>("check_app_update");
-      if (result.status === "available") {
-        setAvailableUpdate(result);
-        if (!automatic) setUpdateStatusMessage("");
-      } else {
-        setAvailableUpdate(null);
-        if (!automatic) {
-          setUpdateStatusMessage(result.message);
-          setUpdateStatusType("success");
-        }
-      }
+      setAvailableUpdate(result.status === "available" ? result : null);
+      setUpdateStatusMessage(result.message);
+      setUpdateStatusType(result.status === "up_to_date" ? "success" : "normal");
       notifyLogsChanged();
       return result;
     } catch (error) {
-      if (!automatic) {
-        setUpdateStatusMessage(operationError("检查更新失败", error));
-        setUpdateStatusType("error");
-      }
+      setUpdateStatusMessage(operationError("检查更新失败", error));
+      setUpdateStatusType("error");
       return null;
     } finally {
       setUpdateChecking(false);
@@ -256,6 +242,8 @@ export default function App() {
       setUpdateStatusType("success");
       notifyLogsChanged();
     } catch (error) {
+      // The release may have changed or been withdrawn since confirmation.
+      setAvailableUpdate(null);
       setUpdateStatusMessage(operationError("安装更新失败", error));
       setUpdateStatusType("error");
     } finally {
@@ -273,6 +261,7 @@ export default function App() {
     const update = updateToConfirm;
     if (!update || updateBusyRef.current) return;
     setUpdateToConfirm(null);
+    setPage("settings");
     await installAvailableUpdate(update);
   }
 
@@ -281,7 +270,7 @@ export default function App() {
       requestUpdateInstallation(availableUpdate);
       return;
     }
-    const result = await checkAppUpdate(false);
+    const result = await checkAppUpdate();
     if (result?.status === "available") {
       requestUpdateInstallation(result);
     }
@@ -291,11 +280,11 @@ export default function App() {
     if (updateBusyRef.current) return;
     updateBusyRef.current = true;
     setRestarting(true);
+    setRuntimeError("");
     try {
       await invokeCommand("restart_app");
     } catch (error) {
-      setUpdateStatusMessage(operationError("重启失败", error));
-      setUpdateStatusType("error");
+      setRuntimeError(operationError("重启失败", error));
       setRestarting(false);
       updateBusyRef.current = false;
     }
@@ -328,9 +317,9 @@ export default function App() {
 
   useEffect(() => {
     if (!autoUpdateCheckEnabled) return;
-    void checkAppUpdate(true);
+    void checkAppUpdate();
     const timer = window.setInterval(
-      () => void checkAppUpdate(true),
+      () => void checkAppUpdate(),
       UPDATE_CHECK_INTERVAL_MS,
     );
     return () => window.clearInterval(timer);
@@ -423,6 +412,8 @@ export default function App() {
         autoUpdateCheckSaving={autoUpdateCheckSaving}
         updateChecking={updateChecking}
         updateInstalling={updateInstalling}
+        updateStatusMessage={updateStatusMessage}
+        updateStatusType={updateStatusType}
         restarting={restarting}
         onRestart={restartApp}
         availableUpdateVersion={availableUpdate?.latest_version || ""}
@@ -505,12 +496,8 @@ export default function App() {
           {runtimeAvailable ? "服务运行中" : "服务未连接"}
           {lastRefresh ? ` · 最近刷新 ${lastRefresh}` : ""}
         </span>
-        <span
-          role="status"
-          title={updateStatusMessage}
-          className={`update-status update-${updateStatusType}`}
-        >
-          {updateStatusMessage}
+        <span role="status" title={runtimeError} className="runtime-error">
+          {runtimeError}
         </span>
         <span>
           {runtimeAvailable
