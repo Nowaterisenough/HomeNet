@@ -164,19 +164,21 @@ svg {
   min-width: 0;
   font: 400 12.5px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
 }
-.navigation-indicator {
+.selection-indicator {
   position: absolute;
   inset: 2px auto 2px 0;
   width: 0;
   border-radius: 6px;
   pointer-events: none;
   transition: opacity .15s;
+}
+.app-navigation > .selection-indicator {
   background: light-dark(#fff, rgb(255 255 255 / 15%));
   box-shadow: 0 1px 2px light-dark(rgb(0 0 0 / 14%), rgb(0 0 0 / 30%)),
     inset 0 0.5px 0 light-dark(transparent, rgb(255 255 255 / 8%)),
     0 0 0 0.5px light-dark(rgb(0 0 0 / 8%), transparent);
 }
-.navigation-indicator[data-visible="false"] {
+.selection-indicator[data-visible="false"] {
   opacity: 0;
 }
 .app-navigation button {

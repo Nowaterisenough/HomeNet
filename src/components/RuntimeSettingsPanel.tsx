@@ -1,5 +1,6 @@
 import { useId } from "react";
 import { Info } from "lucide-react";
+import SelectionIndicator from "./SelectionIndicator";
 import type { ThemeMode } from "../types";
 import { formatUptime } from "../utils/presentation";
 
@@ -47,6 +48,7 @@ function PreferenceRow<T extends string | boolean>({
         role="radiogroup"
         aria-labelledby={id}
       >
+        <SelectionIndicator selectedIndex={options.findIndex((option) => option.value === value)} />
         {options.map((option) => (
           <label key={String(option.value)}>
             <input

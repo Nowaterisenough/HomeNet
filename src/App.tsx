@@ -6,7 +6,7 @@ import LogPanel from "./components/LogPanel";
 import ReverseProxyPanel from "./components/ReverseProxyPanel";
 import RuntimeSettingsPanel from "./components/RuntimeSettingsPanel";
 import NetworkOverview from "./components/NetworkOverview";
-import NavigationIndicator from "./components/NavigationIndicator";
+import SelectionIndicator from "./components/SelectionIndicator";
 import PageHeading from "./components/PageHeading";
 import {
   ArrowLeftRight,
@@ -88,7 +88,7 @@ export default function App() {
   const [autoStartEnabled, setAutoStartEnabled] = useState(false);
   const [autoStartSaving, setAutoStartSaving] = useState(false);
   const [autoUpdateCheckEnabled, setAutoUpdateCheckEnabled] = useState(false);
-  const [autoUpdateCheckSaving, setAutoUpdateCheckSaving] = useState(false);
+  const [pendingAutoUpdateCheck, setPendingAutoUpdateCheck] = useState<boolean | null>(null);
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateInstalling, setUpdateInstalling] = useState(false);
   const [restarting, setRestarting] = useState(false);
@@ -181,7 +181,7 @@ export default function App() {
   }
 
   async function toggleAutoUpdateCheck(enabled: boolean) {
-    setAutoUpdateCheckSaving(true);
+    setPendingAutoUpdateCheck(enabled);
 
     try {
       await invokeCommand("set_auto_update_check", { enabled });
@@ -191,7 +191,7 @@ export default function App() {
       setUpdateStatusMessage(`设置自动检查更新失败：${String(error)}`);
       setUpdateStatusType("error");
     } finally {
-      setAutoUpdateCheckSaving(false);
+      setPendingAutoUpdateCheck(null);
     }
   }
 
@@ -408,8 +408,8 @@ export default function App() {
         version={statusData.version || "--"}
         autoStartEnabled={autoStartEnabled}
         autoStartSaving={autoStartSaving}
-        autoUpdateCheckEnabled={autoUpdateCheckEnabled}
-        autoUpdateCheckSaving={autoUpdateCheckSaving}
+        autoUpdateCheckEnabled={pendingAutoUpdateCheck ?? autoUpdateCheckEnabled}
+        autoUpdateCheckSaving={pendingAutoUpdateCheck !== null}
         updateChecking={updateChecking}
         updateInstalling={updateInstalling}
         updateStatusMessage={updateStatusMessage}
@@ -437,7 +437,7 @@ export default function App() {
           <strong>HomeNet</strong>
         </div>
         <nav className="app-navigation" aria-label="主导航">
-          <NavigationIndicator page={page} />
+          <SelectionIndicator selectedIndex={navigation.findIndex((item) => item.id === page)} />
           {navigation.map((item) => (
             <button
               key={item.id}

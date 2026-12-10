@@ -1,17 +1,16 @@
 import { useLayoutEffect, useRef } from "react";
-import type { AppPage } from "../types";
 
-export default function NavigationIndicator({ page }: { page: AppPage }) {
+export default function SelectionIndicator({ selectedIndex }: { selectedIndex: number }) {
   const ref = useRef<HTMLSpanElement>(null);
   const movement = useRef<Animation | null>(null);
 
   useLayoutEffect(() => {
     const indicator = ref.current;
-    const nav = indicator?.parentElement;
-    const selected = nav?.querySelector<HTMLButtonElement>(
-      'button[aria-current="page"]',
-    );
-    if (!indicator || !nav || !selected) return;
+    const group = indicator?.parentElement;
+    if (!indicator || !group) return;
+    const options = group.querySelectorAll<HTMLElement>(":scope > button, :scope > label");
+    const selected = options[selectedIndex];
+    if (!selected) return;
 
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     const place = (animate: boolean) => {
@@ -37,17 +36,15 @@ export default function NavigationIndicator({ page }: { page: AppPage }) {
 
     place(true);
     const observer = new ResizeObserver(() => place(false));
-    observer.observe(nav);
-    nav
-      .querySelectorAll("button")
-      .forEach((button) => observer.observe(button));
+    observer.observe(group);
+    options.forEach((option) => observer.observe(option));
     return () => observer.disconnect();
-  }, [page]);
+  }, [selectedIndex]);
 
   return (
     <span
-      className="navigation-indicator"
-      data-visible={page !== "settings"}
+      className="selection-indicator"
+      data-visible={selectedIndex >= 0}
       ref={ref}
       aria-hidden="true"
     />
