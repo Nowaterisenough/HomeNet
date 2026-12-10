@@ -2279,6 +2279,12 @@ pub async fn clear_logs() -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn restart_app(app: AppHandle) {
+    add_log("info", "系统", "用户从偏好设置重启应用");
+    app.restart();
+}
+
+#[tauri::command]
 pub async fn get_auto_start() -> Result<bool, String> {
     Ok(crate::autostart::is_autostart_enabled())
 }

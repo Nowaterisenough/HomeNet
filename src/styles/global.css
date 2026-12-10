@@ -21,6 +21,7 @@
   --color-border-strong: light-dark(#c9c9d2, #55555f);
   --color-input-bg: var(--color-card-bg);
   --color-soft: light-dark(#eeeef2, #2d2d33);
+  --color-segment-active: light-dark(#ffffff, #49494f);
   --color-selected: light-dark(#dedee5, #414146);
   --color-success: light-dark(#218452, #69d99c);
   --color-success-soft: light-dark(#eaf8ef, #243a30);
@@ -124,6 +125,7 @@ svg {
   border-radius: 12px;
 }
 .titlebar {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 18px;
@@ -153,10 +155,12 @@ svg {
   letter-spacing: -0.3px;
 }
 .app-navigation {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
   display: flex;
   justify-content: center;
   gap: 2px;
-  flex: 1;
   min-width: 0;
 }
 .app-navigation button {
@@ -182,6 +186,9 @@ svg {
 .app-navigation button[aria-current="page"] {
   background: var(--color-selected);
   color: var(--color-text-primary);
+}
+.titlebar-actions {
+  margin-left: auto;
 }
 .titlebar-actions,
 .window-controls {
@@ -241,16 +248,27 @@ svg {
 .window-controls-macos button:focus-visible svg {
   opacity: 1;
 }
-.update-status {
-  flex-shrink: 0;
-  margin: 0 18px 8px;
-  padding: 7px 12px;
-  border: 1px solid var(--color-border);
-  border-radius: 7px;
-  background: var(--color-soft);
+.chrome-update {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--color-primary-soft);
   color: var(--color-primary-text);
-  text-align: left;
   font-size: 12px;
+  white-space: nowrap;
+}
+.chrome-update:hover:not(:disabled) {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+.update-status {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .update-success {
   color: var(--color-success);
@@ -297,6 +315,7 @@ svg {
 }
 .app-footer {
   display: flex;
+  white-space: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: 15px;
@@ -673,6 +692,14 @@ svg {
     padding: 13px;
   }
 }
+@media (min-width: 761px) and (max-width: 900px) {
+  .titlebar:has(> .window-controls:not(.window-controls-macos)) .app-navigation button > svg {
+    display: block;
+  }
+  .titlebar:has(> .window-controls:not(.window-controls-macos)) .app-navigation button > span {
+    display: none;
+  }
+}
 @media (max-width: 760px) {
   .titlebar {
     flex-wrap: wrap;
@@ -680,13 +707,18 @@ svg {
     padding-block: 12px;
   }
   .app-navigation {
+    position: static;
+    transform: none;
     order: 4;
     flex-basis: 100%;
     justify-content: space-between;
     overflow-x: auto;
   }
-  .titlebar-actions {
-    margin-left: auto;
+  .window-frame[data-native-chrome="macos"] .titlebar {
+    padding-left: 14px;
+  }
+  .window-frame[data-native-chrome="macos"] .app-brand {
+    margin-left: 82px;
   }
   .overview-bottom {
     grid-template-columns: 1fr;

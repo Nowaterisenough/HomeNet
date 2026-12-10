@@ -1,6 +1,68 @@
-import { RefreshCw } from "lucide-react";
+import { useId } from "react";
+import { Info } from "lucide-react";
 import type { ThemeMode } from "../types";
 import { formatUptime } from "../utils/presentation";
+
+const themeOptions = [
+  { value: "system", label: "跟随系统" },
+  { value: "light", label: "浅色" },
+  { value: "dark", label: "深色" },
+] as const;
+const onOffOptions = [
+  { value: false, label: "关闭" },
+  { value: true, label: "开启" },
+];
+
+function PreferenceRow<T extends string | boolean>({
+  label,
+  options,
+  value,
+  onChange,
+  disabled,
+  help,
+}: {
+  label: string;
+  options: ReadonlyArray<{ value: T; label: string }>;
+  value: T;
+  onChange: (value: T) => void;
+  disabled?: boolean;
+  help?: string;
+}) {
+  const id = useId();
+  return (
+    <div className="preference-row">
+      <dt>
+        <span id={id}>{label}</span>
+        {help && (
+          <details className="preference-help">
+            <summary aria-label={`${label}说明`}>
+              <Info size={14} />
+            </summary>
+            <p>{help}</p>
+          </details>
+        )}
+      </dt>
+      <dd
+        className="preference-segments"
+        role="radiogroup"
+        aria-labelledby={id}
+      >
+        {options.map((option) => (
+          <label key={String(option.value)}>
+            <input
+              type="radio"
+              name={id}
+              checked={value === option.value}
+              disabled={disabled}
+              onChange={() => onChange(option.value)}
+            />
+            <span>{option.label}</span>
+          </label>
+        ))}
+      </dd>
+    </div>
+  );
+}
 
 interface RuntimeSettingsPanelProps {
   uptime: number;
@@ -11,10 +73,12 @@ interface RuntimeSettingsPanelProps {
   autoUpdateCheckSaving: boolean;
   updateChecking: boolean;
   updateInstalling: boolean;
+  restarting: boolean;
   availableUpdateVersion: string;
   onToggleAutostart: (enabled: boolean) => void;
   onToggleAutoUpdateCheck: (enabled: boolean) => void;
   onUpdateAction: () => void;
+  onRestart: () => void;
   theme: ThemeMode;
   onThemeChange: (theme: ThemeMode) => void;
 }
@@ -28,14 +92,16 @@ export default function RuntimeSettingsPanel({
   autoUpdateCheckSaving,
   updateChecking,
   updateInstalling,
+  restarting,
   availableUpdateVersion,
   onToggleAutostart,
   onToggleAutoUpdateCheck,
   onUpdateAction,
+  onRestart,
   theme,
   onThemeChange,
 }: RuntimeSettingsPanelProps) {
-  const updateBusy = updateChecking || updateInstalling;
+  const updateBusy = updateChecking || updateInstalling || restarting;
   const updateButtonLabel = updateInstalling
     ? "正在安装"
     : updateChecking
@@ -47,78 +113,57 @@ export default function RuntimeSettingsPanel({
   return (
     <section className="panel runtime-panel">
       <header className="panel-header">
-        <h2>外观与运行偏好</h2>
+        <h1>偏好设置</h1>
       </header>
-
-      <label className="setting-toggle">
-        <span>
-          <strong>主题外观</strong>
-          <small>主窗口与菜单栏小窗保持一致</small>
-        </span>
-        <select
-          aria-label="主题外观"
-          value={theme}
-          onChange={(event) => onThemeChange(event.target.value as ThemeMode)}
-        >
-          <option value="system">跟随系统</option>
-          <option value="dark">石墨深色</option>
-          <option value="light">柔和浅色</option>
-        </select>
-      </label>
-
       <dl className="runtime-list">
+        <PreferenceRow
+          label="主题外观"
+          options={themeOptions}
+          value={theme}
+          onChange={onThemeChange}
+        />
+        <PreferenceRow
+          label="开机自动启动"
+          options={onOffOptions}
+          value={autoStartEnabled}
+          disabled={autoStartSaving}
+          onChange={onToggleAutostart}
+        />
+        <PreferenceRow
+          label="自动检查更新"
+          help="每 6 小时检查新版本，安装前由你确认。"
+          options={onOffOptions}
+          value={autoUpdateCheckEnabled}
+          disabled={autoUpdateCheckSaving}
+          onChange={onToggleAutoUpdateCheck}
+        />
         <div>
           <dt>运行时长</dt>
           <dd>{formatUptime(uptime)}</dd>
         </div>
         <div>
-          <dt>版本信息</dt>
-          <dd>{version}</dd>
-        </div>
-        <div className="update-row">
-          <dt>检查更新</dt>
-          <dd>
+          <dt>关于 HomeNet</dt>
+          <dd className="about-actions">
+            <span>{version}</span>
             <button
-              className="check-button"
+              className="text-button"
               type="button"
               disabled={updateBusy}
               onClick={onUpdateAction}
             >
-              <RefreshCw
-                className={updateBusy ? "spinning" : undefined}
-                size={13}
-                strokeWidth={2.2}
-              />
               {updateButtonLabel}
+            </button>
+            <button
+              className="text-button"
+              type="button"
+              disabled={updateBusy || autoStartSaving || autoUpdateCheckSaving}
+              onClick={onRestart}
+            >
+              {restarting ? "正在重启" : "重启"}
             </button>
           </dd>
         </div>
       </dl>
-
-      <label className="setting-toggle">
-        <span>
-          <strong>开机自动启动</strong>
-          <small>登录系统后自动启动 HomeNet</small>
-        </span>
-        <input
-          type="checkbox"
-          checked={autoStartEnabled}
-          disabled={autoStartSaving}
-          onChange={(event) => onToggleAutostart(event.target.checked)}
-        />
-      </label>
-      <label className="setting-toggle">
-        <span>
-          <strong>自动检查更新</strong>
-          <small>每 6 小时检查新版本，安装前由你确认</small>
-        </span>
-        <input
-          type="checkbox"
-          checked={autoUpdateCheckEnabled}
-          disabled={autoUpdateCheckSaving}
-          onChange={(event) => onToggleAutoUpdateCheck(event.target.checked)}
-        />
-      </label>
     </section>
   );
 }

@@ -1,5 +1,4 @@
-.panel,
-.runtime-panel {
+.panel {
   min-width: 0;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
@@ -34,8 +33,7 @@
   gap: 8px;
   flex-wrap: wrap;
 }
-.btn,
-.check-button {
+.btn {
   min-height: 30px;
   display: inline-flex;
   align-items: center;
@@ -56,13 +54,11 @@
 .btn-primary:hover:not(:disabled) {
   background: var(--color-primary-hover);
 }
-.btn-secondary,
-.check-button {
+.btn-secondary {
   background: var(--color-card-bg);
   color: var(--color-text-secondary);
 }
-.btn-secondary:hover:not(:disabled),
-.check-button:hover:not(:disabled) {
+.btn-secondary:hover:not(:disabled) {
   background: var(--color-soft);
   border-color: var(--color-border-strong);
 }
@@ -212,7 +208,8 @@ td small {
   flex-wrap: nowrap;
 }
 .filter-tabs,
-.webdav-tabs {
+.webdav-tabs,
+.preference-segments {
   display: flex;
   align-items: center;
   gap: 2px;
@@ -222,10 +219,14 @@ td small {
   padding: 3px;
   border-radius: 8px;
   background: var(--color-soft);
+}
+.filter-tabs,
+.webdav-tabs {
   margin-bottom: 16px;
 }
 .filter-tabs button,
-.webdav-tabs button {
+.webdav-tabs button,
+.preference-segments label > span {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -239,8 +240,9 @@ td small {
   white-space: nowrap;
 }
 .filter-tabs button[aria-pressed="true"],
-.webdav-tabs button.is-active {
-  background: var(--color-card-bg);
+.webdav-tabs button.is-active,
+.preference-segments input:checked + span {
+  background: var(--color-segment-active);
   color: var(--color-text-primary);
   box-shadow: 0 1px 3px #00000010;
 }
@@ -598,6 +600,7 @@ td small {
   color: var(--color-text-muted);
   font-size: 12px;
 }
+.field-select-trigger,
 .field-label > input,
 .field-label select,
 .field-control input,
@@ -613,6 +616,60 @@ td small {
   color: var(--color-text-primary);
   padding: 6px 10px;
   font-size: 12px;
+}
+.field-select {
+  position: relative;
+  align-self: start;
+}
+.field-select-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.field-select-trigger[aria-expanded="true"],
+.device-picker-trigger[aria-expanded="true"] {
+  border-color: var(--color-primary-text);
+  box-shadow: 0 0 0 2px var(--color-primary-soft);
+}
+.field-select-trigger[aria-expanded="true"] > svg,
+.device-picker-trigger[aria-expanded="true"] > svg:last-child {
+  transform: rotate(180deg);
+}
+.field-select-menu {
+  position: absolute;
+  inset: calc(100% + 4px) 0 auto;
+  z-index: 2;
+  padding: 4px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 9px;
+  background: var(--color-card-bg);
+  box-shadow: var(--shadow-soft);
+}
+.field-select-title {
+  padding: 4px 8px;
+  font-size: 11px;
+  color: var(--color-text-muted);
+}
+.field-select-menu [role="option"] {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  color: var(--color-text-primary);
+  cursor: pointer;
+}
+.field-select-menu [role="option"] > span {
+  display: inline-grid;
+  width: 14px;
+}
+.field-select-menu .is-active {
+  outline: 1px solid var(--color-border-strong);
+  outline-offset: -1px;
+}
+.field-select-menu [aria-selected="true"] {
+  background: var(--color-selected);
 }
 input::placeholder {
   color: var(--color-text-muted);
@@ -680,10 +737,6 @@ input:disabled {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.device-picker-trigger[aria-expanded="true"] {
-  border-color: var(--color-primary-text);
-  box-shadow: 0 0 0 2px var(--color-primary-soft);
 }
 .device-picker-summary,
 .device-picker-error {
@@ -963,7 +1016,6 @@ input:disabled {
   transform: translateX(12px);
   background: var(--color-window-bg);
 }
-.setting-toggle select,
 .level-select {
   max-width: 170px;
   min-height: 30px;
@@ -976,15 +1028,70 @@ input:disabled {
 .drawer-content .setting-toggle {
   padding-inline: 0;
 }
-.runtime-list {
+.runtime-panel h1 {
+  font-size: 17px;
+  font-weight: 650;
+}
+.preference-segments label {
   display: flex;
-  flex-direction: column;
+  position: relative;
+}
+.preference-segments input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.preference-segments input:focus-visible + span {
+  outline: 2px solid var(--color-primary-text);
+  outline-offset: -2px;
+}
+.preference-segments input:disabled + span {
+  opacity: 0.5;
+}
+.preference-row dt,
+.about-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.about-actions {
+  gap: 14px;
+}
+.preference-help {
+  position: relative;
+}
+.preference-help summary {
+  display: flex;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+.preference-help summary::-webkit-details-marker {
+  display: none;
+}
+.preference-help p {
+  position: absolute;
+  z-index: 1;
+  bottom: calc(100% + 6px);
+  left: -8px;
+  width: 180px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 7px;
+  background: var(--color-card-bg);
+  box-shadow: var(--shadow-soft);
+  color: var(--color-text-secondary);
+  font-size: 11px;
 }
 .runtime-list > div {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 16px 18px;
+  gap: 12px;
+  min-height: 49px;
+  padding: 9px 16px;
   border-top: 1px solid var(--color-border);
 }
 .runtime-list dt {
@@ -1361,6 +1468,7 @@ input:disabled {
   .webdav-page-grid .service-row {
     padding: 15px;
   }
+  .field-select-trigger,
   .field-label input,
   .field-control input,
   .field-label select,
@@ -1370,16 +1478,12 @@ input:disabled {
   .setting-toggle {
     padding: 18px;
   }
-  .setting-toggle select {
-    max-width: 120px;
-  }
   .form-grid {
     grid-template-columns: 1fr;
   }
 }
 @media (pointer: coarse) {
   .btn,
-  .check-button,
   .icon-action {
     min-height: 44px;
   }

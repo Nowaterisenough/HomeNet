@@ -18,9 +18,10 @@ const requiredSnippets = [
   "autoStartEnabled",
   "autoStartSaving",
   "onToggleAutostart",
-  'type="checkbox"',
+  'type="radio"',
   "开机自动启动",
-  ".setting-toggle",
+  "disabled={autoStartSaving}",
+  "onChange={onToggleAutostart}",
   "button, input, select, textarea, a, label",
 ];
 

@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import {
-  CirclePlus,
+  Plus,
   Info,
   Pause,
   Pencil,
@@ -9,6 +9,7 @@ import {
   Trash2,
 } from "lucide-react";
 import EditorDrawer from "./EditorDrawer";
+import FieldSelect from "./FieldSelect";
 import PageHeading from "./PageHeading";
 import { formatEndpoint, statusTone } from "../utils/presentation";
 import { invokeCommand } from "../lib/tauri";
@@ -20,7 +21,11 @@ interface ForwardRuleForm
   target_port: string;
 }
 
-const IMPLEMENTED_PROTOCOLS = ["TCP", "UDP", "TCP+UDP"] as const;
+const protocolOptions = ["TCP", "UDP", "TCP+UDP"].map((value) => ({
+  value,
+  label: value,
+}));
+const modeOptions = [{ value: "relay", label: "普通转发" }];
 
 function normalizeProtocol(protocol: string): ForwardRule["protocol"] {
   const normalized = protocol.trim().toUpperCase().replace("＋", "+");
@@ -70,7 +75,7 @@ function parsePort(value: string): number | null {
 
 export default function ForwardRulesPanel() {
   const [rules, setRulesState] = useState<ForwardRule[]>([]);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [selectedIds, setSelectedIds] = useState<Set<string> | null>(null);
   const [editorForm, setEditorForm] =
     useState<ForwardRuleForm>(createEmptyRule);
   const [statusMessage, setStatusMessage] = useState("");
@@ -83,38 +88,18 @@ export default function ForwardRulesPanel() {
   const [editorOpen, setEditorOpen] = useState(false);
   const [filter, setFilter] = useState<"all" | "enabled" | "disabled">("all");
 
-  const selectedCount = selectedIds.size;
-  const selectedRule = useMemo(
-    () => rules.find((rule) => selectedIds.has(rule.id)),
-    [rules, selectedIds],
-  );
-  const editorTitle = useMemo(() => {
-    if (!editorForm.id) return "新增转发规则";
-    return "编辑转发规则";
-  }, [editorForm.id, rules]);
-
-  function setRules(nextRules: ForwardRule[]) {
-    const normalized = nextRules.map(normalizeRule);
-    const previousSelected = Array.from(selectedIds).find((id) =>
-      normalized.some((rule) => rule.id === id),
-    );
-    const selected = normalized.find((rule) => rule.id === previousSelected);
-
-    setRulesState(normalized);
-    setSelectedIds(selected ? new Set([selected.id]) : new Set());
-    setEditorForm(selected ? toForm(selected) : createEmptyRule());
-  }
+  const selecting = selectedIds !== null;
+  const selectedCount = selectedIds?.size ?? 0;
 
   async function loadRules() {
+    setSelectedIds(null);
     setLoading(true);
     try {
       const data = await invokeCommand<ForwardRule[]>("list_forward_rules");
-      setRules(data);
+      setRulesState(data.map(normalizeRule));
       setStatusMessage("");
     } catch (error) {
       setRulesState([]);
-      setSelectedIds(new Set());
-      setEditorForm(createEmptyRule());
       setStatusMessage(`读取转发规则失败：${String(error)}`);
       setMessageType("error");
     } finally {
@@ -163,8 +148,6 @@ export default function ForwardRulesPanel() {
     if (index >= 0) next[index] = saved;
     else next.push(saved);
     setRulesState(next);
-    setSelectedIds(new Set([saved.id]));
-    setEditorForm(toForm(saved));
   }
 
   async function saveRule() {
@@ -192,31 +175,25 @@ export default function ForwardRulesPanel() {
 
   function startEdit(rule?: ForwardRule) {
     setEditorForm(rule ? toForm(rule) : createEmptyRule());
-    setSelectedIds(rule?.id ? new Set([rule.id]) : new Set());
+    setStatusMessage("");
     setEditorOpen(true);
   }
 
-  function cancelEdit() {
-    setEditorOpen(false);
-    setEditorForm(selectedRule ? toForm(selectedRule) : createEmptyRule());
-  }
-
-  function toggleSelectRule(rule: ForwardRule, checked: boolean) {
-    const next = new Set(selectedIds);
-    if (checked) {
-      next.add(rule.id);
-      setEditorForm(toForm(rule));
-    } else {
-      next.delete(rule.id);
-    }
-    setSelectedIds(next);
+  function toggleSelectRule(id: string) {
+    setSelectedIds((current) => {
+      if (!current) return null;
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   }
 
   async function deleteRule(id: string) {
     setMutating(true);
     try {
       await invokeCommand("delete_forward_rule", { ruleId: id });
-      setRules(rules.filter((rule) => rule.id !== id));
+      setRulesState((current) => current.filter((rule) => rule.id !== id));
       setStatusMessage("转发规则已删除");
       setMessageType("success");
       notifyDataChanged();
@@ -262,6 +239,7 @@ export default function ForwardRulesPanel() {
   }
 
   async function batchEnable(enabled: boolean) {
+    if (!selectedIds?.size) return;
     setMutating(true);
     try {
       for (const id of Array.from(selectedIds)) {
@@ -274,6 +252,7 @@ export default function ForwardRulesPanel() {
             : rule,
         ),
       );
+      setSelectedIds(null);
       setStatusMessage(enabled ? "已启用选中规则" : "已禁用选中规则");
       setMessageType("success");
       notifyDataChanged();
@@ -288,12 +267,16 @@ export default function ForwardRulesPanel() {
   }
 
   async function batchDelete() {
+    if (!selectedIds?.size) return;
     setMutating(true);
     try {
       for (const id of Array.from(selectedIds)) {
         await invokeCommand("delete_forward_rule", { ruleId: id });
       }
-      setRules(rules.filter((rule) => !selectedIds.has(rule.id)));
+      setRulesState((current) =>
+        current.filter((rule) => !selectedIds.has(rule.id)),
+      );
+      setSelectedIds(null);
       setStatusMessage("已删除选中规则");
       setMessageType("success");
       notifyDataChanged();
@@ -329,24 +312,14 @@ export default function ForwardRulesPanel() {
         title="端口转发"
         description="让外部连接，准确抵达你的本地服务。"
         actions={
-          <>
-            <button
-              className="btn btn-secondary"
-              disabled={loading || mutating}
-              onClick={loadRules}
-            >
-              <RefreshCw size={14} className={loading ? "spinning" : ""} />
-              刷新
-            </button>
-            <button
-              className="btn btn-primary"
-              disabled={mutating}
-              onClick={() => startEdit()}
-            >
-              <CirclePlus size={15} />
-              新增规则
-            </button>
-          </>
+          <button
+            className="btn btn-secondary"
+            disabled={loading || mutating}
+            onClick={loadRules}
+          >
+            <RefreshCw size={14} className={loading ? "spinning" : ""} />
+            刷新
+          </button>
         }
       />
       <div className="filter-tabs" aria-label="转发规则状态筛选">
@@ -361,7 +334,11 @@ export default function ForwardRulesPanel() {
             type="button"
             key={value}
             aria-pressed={filter === value}
-            onClick={() => setFilter(value)}
+            disabled={loading || mutating}
+            onClick={() => {
+              if (filter !== value) setSelectedIds(null);
+              setFilter(value);
+            }}
           >
             {label}
             <small>
@@ -380,30 +357,44 @@ export default function ForwardRulesPanel() {
             {selectedCount ? `已选择 ${selectedCount} 条规则` : "转发规则"}
           </h2>
           <div className="toolbar">
-            <button
-              className="btn btn-secondary"
-              disabled={!selectedCount || loading || mutating}
-              onClick={() => batchEnable(true)}
-            >
-              <Play size={13} />
-              启用
-            </button>
-            <button
-              className="btn btn-secondary"
-              disabled={!selectedCount || loading || mutating}
-              onClick={() => batchEnable(false)}
-            >
-              <Pause size={13} />
-              停用
-            </button>
-            <button
-              className="btn btn-secondary"
-              disabled={!selectedCount || loading || mutating}
-              onClick={batchDelete}
-            >
-              <Trash2 size={13} />
-              删除
-            </button>
+            {selecting && (
+              <>
+                <button
+                  className="text-button"
+                  disabled={!selectedCount || loading || mutating}
+                  onClick={() => batchEnable(true)}
+                >
+                  <Play size={13} />
+                  启用
+                </button>
+                <button
+                  className="text-button"
+                  disabled={!selectedCount || loading || mutating}
+                  onClick={() => batchEnable(false)}
+                >
+                  <Pause size={13} />
+                  停用
+                </button>
+                <button
+                  className="text-button"
+                  disabled={!selectedCount || loading || mutating}
+                  onClick={batchDelete}
+                >
+                  <Trash2 size={13} />
+                  删除
+                </button>
+              </>
+            )}
+            {(selecting || visibleRules.length > 0) && (
+              <button
+                className="text-button"
+                type="button"
+                disabled={loading || mutating}
+                onClick={() => setSelectedIds(selecting ? null : new Set())}
+              >
+                {selecting ? "取消选择" : "选择"}
+              </button>
+            )}
           </div>
         </header>
         {statusMessage && !editorOpen ? (
@@ -415,19 +406,19 @@ export default function ForwardRulesPanel() {
           <table className="rules-table">
             <thead>
               <tr>
-                <th className="selection-cell">选择</th>
+                {selecting && <th className="selection-cell">选择</th>}
                 <th>规则 / 服务</th>
                 <th>连接路径</th>
                 <th>协议</th>
                 <th>状态</th>
-                <th>启用</th>
-                <th>操作</th>
+                {!selecting && <th>启用</th>}
+                {!selecting && <th>操作</th>}
               </tr>
             </thead>
             <tbody>
               {!visibleRules.length ? (
                 <tr>
-                  <td className="empty-cell" colSpan={7}>
+                  <td className="empty-cell" colSpan={selecting ? 5 : 6}>
                     {loading ? "正在读取转发规则" : "暂无匹配的转发规则"}
                   </td>
                 </tr>
@@ -436,21 +427,21 @@ export default function ForwardRulesPanel() {
                   <tr
                     key={rule.id}
                     className={
-                      selectedIds.has(rule.id) ? "selected" : undefined
+                      selectedIds?.has(rule.id) ? "selected" : undefined
                     }
                   >
-                    <td>
-                      <input
-                        className="row-check"
-                        type="checkbox"
-                        aria-label={`选择 ${rule.remark || rule.listen_port}`}
-                        checked={selectedIds.has(rule.id)}
-                        disabled={mutating}
-                        onChange={(event) =>
-                          toggleSelectRule(rule, event.target.checked)
-                        }
-                      />
-                    </td>
+                    {selecting && (
+                      <td>
+                        <input
+                          className="row-check"
+                          type="checkbox"
+                          aria-label={`选择 ${rule.remark || rule.listen_port}`}
+                          checked={selectedIds.has(rule.id)}
+                          disabled={mutating}
+                          onChange={() => toggleSelectRule(rule.id)}
+                        />
+                      </td>
+                    )}
                     <td>
                       <strong>
                         {rule.remark || `端口 ${rule.listen_port}`}
@@ -481,40 +472,44 @@ export default function ForwardRulesPanel() {
                         {rule.enabled ? rule.status || "已启用" : "已停用"}
                       </span>
                     </td>
-                    <td>
-                      <label className="toggle-switch">
-                        <input
-                          type="checkbox"
-                          aria-label={`启用 ${rule.remark || rule.listen_port}`}
-                          checked={rule.enabled}
-                          disabled={mutating}
-                          onChange={(event) =>
-                            setRuleEnabled(rule, event.target.checked)
-                          }
-                        />
-                        <span className="toggle-slider" />
-                      </label>
-                    </td>
-                    <td>
-                      <div className="row-actions">
-                        <button
-                          className="icon-action"
-                          aria-label={`编辑 ${rule.remark || rule.listen_port}`}
-                          disabled={mutating}
-                          onClick={() => startEdit(rule)}
-                        >
-                          <Pencil size={15} />
-                        </button>
-                        <button
-                          className="icon-action danger-text"
-                          aria-label={`删除 ${rule.remark || rule.listen_port}`}
-                          disabled={mutating}
-                          onClick={() => deleteRule(rule.id)}
-                        >
-                          <Trash2 size={15} />
-                        </button>
-                      </div>
-                    </td>
+                    {!selecting && (
+                      <>
+                        <td>
+                          <label className="toggle-switch">
+                            <input
+                              type="checkbox"
+                              aria-label={`启用 ${rule.remark || rule.listen_port}`}
+                              checked={rule.enabled}
+                              disabled={mutating}
+                              onChange={(event) =>
+                                setRuleEnabled(rule, event.target.checked)
+                              }
+                            />
+                            <span className="toggle-slider" />
+                          </label>
+                        </td>
+                        <td>
+                          <div className="row-actions">
+                            <button
+                              className="icon-action"
+                              aria-label={`编辑 ${rule.remark || rule.listen_port}`}
+                              disabled={mutating}
+                              onClick={() => startEdit(rule)}
+                            >
+                              <Pencil size={15} />
+                            </button>
+                            <button
+                              className="icon-action danger-text"
+                              aria-label={`删除 ${rule.remark || rule.listen_port}`}
+                              disabled={mutating}
+                              onClick={() => deleteRule(rule.id)}
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          </div>
+                        </td>
+                      </>
+                    )}
                   </tr>
                 ))
               )}
@@ -522,8 +517,15 @@ export default function ForwardRulesPanel() {
           </table>
         </div>
         <footer className="list-footer">
+          <button
+            className="text-button"
+            type="button"
+            disabled={loading || mutating || selecting}
+            onClick={() => startEdit()}
+          >
+            <Plus size={14} /> 新增规则
+          </button>
           <span>共 {visibleRules.length} 条规则</span>
-          <span>IPv4 / IPv6 双栈支持</span>
         </footer>
       </section>
       <p className="form-note">
@@ -532,15 +534,15 @@ export default function ForwardRulesPanel() {
       </p>
       {editorOpen ? (
         <EditorDrawer
-          title={editorTitle}
-          onClose={cancelEdit}
+          title={editorForm.id ? "编辑转发规则" : "新增转发规则"}
+          onClose={() => setEditorOpen(false)}
           busy={saving}
           footer={
             <>
               <button
                 className="btn btn-secondary"
                 disabled={saving}
-                onClick={cancelEdit}
+                onClick={() => setEditorOpen(false)}
               >
                 取消
               </button>
@@ -569,28 +571,20 @@ export default function ForwardRulesPanel() {
               />
             </label>
             <h3 className="form-section-title">外部入口</h3>
-            <label className="field-label">
-              <span>传输协议</span>
-              <select
-                value={editorForm.protocol}
-                onChange={(event) =>
-                  updateEditor("protocol", event.target.value)
-                }
-              >
-                {IMPLEMENTED_PROTOCOLS.map((protocol) => (
-                  <option key={protocol}>{protocol}</option>
-                ))}
-              </select>
-            </label>
-            <label className="field-label">
-              <span>转发模式</span>
-              <select
-                value={editorForm.mode}
-                onChange={(event) => updateEditor("mode", event.target.value)}
-              >
-                <option value="relay">普通转发</option>
-              </select>
-            </label>
+            <FieldSelect
+              label="传输协议"
+              value={editorForm.protocol}
+              options={protocolOptions}
+              disabled={saving}
+              onChange={(value) => updateEditor("protocol", value)}
+            />
+            <FieldSelect
+              label="转发模式"
+              value={editorForm.mode}
+              options={modeOptions}
+              disabled={saving}
+              onChange={(value) => updateEditor("mode", value)}
+            />
             <label className="field-label">
               <span>监听地址</span>
               <input

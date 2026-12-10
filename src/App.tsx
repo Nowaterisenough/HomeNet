@@ -9,6 +9,7 @@ import NetworkOverview from "./components/NetworkOverview";
 import PageHeading from "./components/PageHeading";
 import {
   ArrowLeftRight,
+  ArrowUp,
   FolderOpen,
   LayoutDashboard,
   Minus,
@@ -89,6 +90,7 @@ export default function App() {
   const [autoUpdateCheckSaving, setAutoUpdateCheckSaving] = useState(false);
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateInstalling, setUpdateInstalling] = useState(false);
+  const [restarting, setRestarting] = useState(false);
   const [availableUpdate, setAvailableUpdate] =
     useState<AppUpdateResult | null>(null);
   const [updateToConfirm, setUpdateToConfirm] =
@@ -199,19 +201,16 @@ export default function App() {
     if (updateBusyRef.current) return null;
     updateBusyRef.current = true;
     setUpdateChecking(true);
-    setUpdateStatusType("normal");
-    if (!automatic) setUpdateStatusMessage("正在检查更新");
+    if (!automatic) {
+      setUpdateStatusType("normal");
+      setUpdateStatusMessage("正在检查更新");
+    }
 
     try {
       const result = await invokeCommand<AppUpdateResult>("check_app_update");
       if (result.status === "available") {
         setAvailableUpdate(result);
-        setUpdateStatusMessage(
-          automatic
-            ? `发现新版本 ${result.latest_version}，请手动确认安装`
-            : result.message,
-        );
-        setUpdateStatusType("normal");
+        if (!automatic) setUpdateStatusMessage("");
       } else {
         setAvailableUpdate(null);
         if (!automatic) {
@@ -284,6 +283,20 @@ export default function App() {
     const result = await checkAppUpdate(false);
     if (result?.status === "available") {
       requestUpdateInstallation(result);
+    }
+  }
+
+  async function restartApp() {
+    if (updateBusyRef.current) return;
+    updateBusyRef.current = true;
+    setRestarting(true);
+    try {
+      await invokeCommand("restart_app");
+    } catch (error) {
+      setUpdateStatusMessage(operationError("重启失败", error));
+      setUpdateStatusType("error");
+      setRestarting(false);
+      updateBusyRef.current = false;
     }
   }
 
@@ -400,29 +413,24 @@ export default function App() {
         <LogPanel />
       </>
     ) : (
-      <>
-        <PageHeading
-          eyebrow="SYSTEM / PREFERENCES"
-          title="偏好设置"
-          description="按照你的习惯，让 HomeNet 安静运行。"
-        />
-        <RuntimeSettingsPanel
-          uptime={statusData.uptime}
-          version={statusData.version || "--"}
-          autoStartEnabled={autoStartEnabled}
-          autoStartSaving={autoStartSaving}
-          autoUpdateCheckEnabled={autoUpdateCheckEnabled}
-          autoUpdateCheckSaving={autoUpdateCheckSaving}
-          updateChecking={updateChecking}
-          updateInstalling={updateInstalling}
-          availableUpdateVersion={availableUpdate?.latest_version || ""}
-          onToggleAutostart={toggleAutoStart}
-          onToggleAutoUpdateCheck={toggleAutoUpdateCheck}
-          onUpdateAction={handleUpdateAction}
-          theme={theme}
-          onThemeChange={setTheme}
-        />
-      </>
+      <RuntimeSettingsPanel
+        uptime={statusData.uptime}
+        version={statusData.version || "--"}
+        autoStartEnabled={autoStartEnabled}
+        autoStartSaving={autoStartSaving}
+        autoUpdateCheckEnabled={autoUpdateCheckEnabled}
+        autoUpdateCheckSaving={autoUpdateCheckSaving}
+        updateChecking={updateChecking}
+        updateInstalling={updateInstalling}
+        restarting={restarting}
+        onRestart={restartApp}
+        availableUpdateVersion={availableUpdate?.latest_version || ""}
+        onToggleAutostart={toggleAutoStart}
+        onToggleAutoUpdateCheck={toggleAutoUpdateCheck}
+        onUpdateAction={handleUpdateAction}
+        theme={theme}
+        onThemeChange={setTheme}
+      />
     );
 
   return (
@@ -452,6 +460,17 @@ export default function App() {
           ))}
         </nav>
         <div className="titlebar-actions">
+          {availableUpdate && (
+            <button
+              type="button"
+              className="chrome-update"
+              title={`更新至 ${availableUpdate.latest_version}`}
+              disabled={updateChecking || updateInstalling || restarting}
+              onClick={() => requestUpdateInstallation(availableUpdate)}
+            >
+              <ArrowUp size={13} aria-hidden="true" /> 更新
+            </button>
+          )}
           <button
             className="chrome-action"
             aria-label="刷新状态"
@@ -473,17 +492,6 @@ export default function App() {
         </div>
         {!isMac ? windowControls : null}
       </header>
-      {updateStatusMessage ? (
-        <button
-          type="button"
-          role="status"
-          title={updateStatusMessage}
-          className={`update-status update-${updateStatusType}`}
-          onClick={() => setPage("settings")}
-        >
-          {updateStatusMessage}
-        </button>
-      ) : null}
       <main className="main-content" key={page}>
         {pageContent}
       </main>
@@ -494,6 +502,13 @@ export default function App() {
           />
           {runtimeAvailable ? "服务运行中" : "服务未连接"}
           {lastRefresh ? ` · 最近刷新 ${lastRefresh}` : ""}
+        </span>
+        <span
+          role="status"
+          title={updateStatusMessage}
+          className={`update-status update-${updateStatusType}`}
+        >
+          {updateStatusMessage}
         </span>
         <span>
           {runtimeAvailable
