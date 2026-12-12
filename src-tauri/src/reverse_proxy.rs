@@ -1,27 +1,50 @@
 use crate::config::{add_log, normalize_reverse_proxy_protocol, ReverseProxyRule};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
-use std::path::Path;
 use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use tokio::sync::watch;
 use tokio_rustls::rustls::server::{ClientHello, ResolvesServerCert};
 use tokio_rustls::rustls::sign::CertifiedKey;
 use tokio_rustls::rustls::{self, ServerConfig};
 use tokio_rustls::TlsAcceptor;
-use tokio_util::sync::CancellationToken;
 
 const MAX_HTTP_HEADER_SIZE: usize = 64 * 1024;
 const MAX_TLS_CLIENT_HELLO_SIZE: usize = 64 * 1024;
 
 struct ActiveListener {
-    cancel: CancellationToken,
-    signature: String,
+    task: tokio::task::JoinHandle<()>,
+    config: watch::Sender<ListenerConfig>,
 }
 
-#[derive(Debug)]
+impl Drop for ActiveListener {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[derive(Clone)]
+struct ListenerConfig {
+    routes: Arc<[RouteRule]>,
+    tls: Option<TlsAcceptor>,
+}
+
+#[derive(Debug, Clone)]
+struct LoadedCertificate {
+    fingerprint: [u8; 32],
+    key: Arc<CertifiedKey>,
+}
+
+impl PartialEq for LoadedCertificate {
+    fn eq(&self, other: &Self) -> bool {
+        self.fingerprint == other.fingerprint
+    }
+}
+
+#[derive(Debug, PartialEq)]
 struct RouteRule {
     id: String,
     domain: String,
@@ -31,6 +54,7 @@ struct RouteRule {
     certificate_path: String,
     private_key_path: String,
     remark: String,
+    certificate: Option<LoadedCertificate>,
 }
 
 #[derive(Clone)]
@@ -74,6 +98,7 @@ fn rule_to_route(rule: &ReverseProxyRule) -> RouteRule {
         certificate_path: rule.certificate_path.trim().to_string(),
         private_key_path: rule.private_key_path.trim().to_string(),
         remark: rule_label(rule),
+        certificate: None,
     }
 }
 
@@ -86,39 +111,6 @@ fn listener_key(rule: &ReverseProxyRule) -> String {
         rule.listen_addr.trim()
     };
     format!("{}|{}|{}|{}", protocol, mode, listen_addr, rule.listen_port)
-}
-
-fn listener_signature(
-    protocol: &str,
-    mode: &str,
-    listen_addr: &str,
-    listen_port: u16,
-    routes: &[RouteRule],
-) -> String {
-    let mut parts = routes
-        .iter()
-        .map(|rule| {
-            format!(
-                "{}>{}:{}:{}:{}:{}:{}",
-                rule.domain,
-                rule.backend_ip,
-                rule.backend_port,
-                rule.tls,
-                rule.certificate_path,
-                rule.private_key_path,
-                rule.id
-            )
-        })
-        .collect::<Vec<_>>();
-    parts.sort();
-    format!(
-        "{}|{}|{}|{}|{}",
-        protocol,
-        mode,
-        listen_addr,
-        listen_port,
-        parts.join(";")
-    )
 }
 
 fn rule_requires_local_certificate(tls: &str) -> bool {
@@ -192,36 +184,93 @@ impl ResolvesServerCert for RouteCertResolver {
     }
 }
 
-fn load_cert_chain(path: &str) -> Result<Vec<CertificateDer<'static>>, String> {
-    let bytes = fs::read(path).map_err(|e| format!("读取证书文件失败 {}: {}", path, e))?;
-    rustls_pemfile::certs(&mut bytes.as_slice())
+fn load_certificate(
+    route: &RouteRule,
+    previous: Option<&LoadedCertificate>,
+) -> Result<LoadedCertificate, String> {
+    let chain = fs::read(&route.certificate_path).map_err(|e| format!("读取证书失败：{e}"))?;
+    let key = fs::read(&route.private_key_path).map_err(|e| format!("读取私钥失败：{e}"))?;
+    let fingerprint: [u8; 32] = Sha256::new()
+        .chain_update(Sha256::digest(&chain))
+        .chain_update(Sha256::digest(&key))
+        .finalize()
+        .into();
+    if let Some(cached) = previous.filter(|cert| cert.fingerprint == fingerprint) {
+        return Ok(cached.clone());
+    }
+    let chain = rustls_pemfile::certs(&mut chain.as_slice())
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("解析证书文件失败 {}: {}", path, e))
+        .map_err(|e| format!("解析证书失败：{e}"))?;
+    let key = rustls_pemfile::private_key(&mut key.as_slice())
+        .map_err(|e| format!("解析私钥失败：{e}"))?
+        .ok_or_else(|| "未找到私钥".to_string())?;
+    let key = CertifiedKey::from_der(chain, key, &rustls::crypto::ring::default_provider())
+        .map_err(|e| format!("加载证书失败：{e}"))?;
+    key.keys_match()
+        .map_err(|e| format!("证书和私钥不匹配：{e}"))?;
+    Ok(LoadedCertificate {
+        fingerprint,
+        key: Arc::new(key),
+    })
 }
 
-fn load_private_key(path: &str) -> Result<PrivateKeyDer<'static>, String> {
-    let bytes = fs::read(path).map_err(|e| format!("读取私钥文件失败 {}: {}", path, e))?;
-    rustls_pemfile::private_key(&mut bytes.as_slice())
-        .map_err(|e| format!("解析私钥文件失败 {}: {}", path, e))?
-        .ok_or_else(|| format!("私钥文件未包含可用私钥: {}", path))
+// Read and validate both files as one snapshot. A partially written renewal must
+// not take down the last working certificate or other domains on this listener.
+fn prepare_tls_routes(
+    mut routes: Vec<RouteRule>,
+    previous: Option<Arc<[RouteRule]>>,
+) -> (Vec<RouteRule>, HashMap<String, &'static str>) {
+    let mut errors = HashMap::new();
+    routes.retain_mut(|route| {
+        let cached = previous
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .find(|old| {
+                old.id == route.id
+                    && old.domain == route.domain
+                    && old.certificate_path == route.certificate_path
+                    && old.private_key_path == route.private_key_path
+            })
+            .and_then(|old| old.certificate.as_ref());
+        match load_certificate(route, cached) {
+            Ok(cert) => route.certificate = Some(cert),
+            Err(error) => {
+                let missing = !std::path::Path::new(&route.certificate_path).exists()
+                    || !std::path::Path::new(&route.private_key_path).exists();
+                errors.insert(
+                    route.id.clone(),
+                    if missing {
+                        "证书缺失"
+                    } else {
+                        "证书错误"
+                    },
+                );
+                add_log(
+                    "warn",
+                    "反代",
+                    &format!("{} 证书加载失败：{error}", route.domain),
+                );
+                route.certificate = cached.cloned();
+            }
+        }
+        route.certificate.is_some()
+    });
+    (routes, errors)
 }
 
 fn build_tls_acceptor(routes: &[RouteRule]) -> Result<TlsAcceptor, String> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut entries = Vec::new();
-    let mut fallback = None;
-
-    for route in routes {
-        let cert_chain = load_cert_chain(&route.certificate_path)?;
-        let private_key = load_private_key(&route.private_key_path)?;
-        let certified_key = CertifiedKey::from_der(cert_chain, private_key, provider.as_ref())
-            .map_err(|e| format!("加载 TLS 证书失败 {}: {}", route.domain, e))?;
-        let certified_key = Arc::new(certified_key);
-        if fallback.is_none() {
-            fallback = Some(certified_key.clone());
-        }
-        entries.push((route.domain.clone(), certified_key));
-    }
+    let entries: Vec<_> = routes
+        .iter()
+        .filter_map(|route| {
+            Some((
+                route.domain.clone(),
+                route.certificate.as_ref()?.key.clone(),
+            ))
+        })
+        .collect();
+    let fallback = entries.first().map(|(_, key)| key.clone());
 
     let resolver = RouteCertResolver { entries, fallback };
     let config = ServerConfig::builder_with_provider(provider)
@@ -418,12 +467,8 @@ where
     let _ = stream.write_all(response.as_bytes()).await;
 }
 
-async fn relay_to_backend<S>(
-    mut client: S,
-    initial_bytes: Vec<u8>,
-    route: &RouteRule,
-    source: &str,
-) where
+async fn relay_to_backend<S>(mut client: S, initial_bytes: Vec<u8>, route: &RouteRule, source: &str)
+where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let backend_addr = format_socket_endpoint(&route.backend_ip, route.backend_port, "");
@@ -523,45 +568,37 @@ async fn handle_https_terminated_client(
     let tls_stream = match acceptor.accept(client).await {
         Ok(stream) => stream,
         Err(e) => {
-            add_log("debug", "鍙嶄唬", &format!("TLS termination rejected: {}", e));
+            add_log("debug", "反代", &format!("TLS termination rejected: {}", e));
             return;
         }
     };
     handle_http_stream(tls_stream, routes, "HTTPS-TERMINATED").await;
 }
 
-async fn accept_loop(
-    listener: TcpListener,
-    mode: String,
-    routes: Arc<[RouteRule]>,
-    tls_acceptor: Option<TlsAcceptor>,
-    cancel: CancellationToken,
-) {
+async fn accept_loop(listener: TcpListener, mode: String, config: watch::Receiver<ListenerConfig>) {
     loop {
-        tokio::select! {
-            _ = cancel.cancelled() => return,
-            result = listener.accept() => {
-                match result {
-                    Ok((client, _remote_addr)) => {
-                        let routes = Arc::clone(&routes);
-                        match mode.as_str() {
-                            "https-passthrough" => {
-                                tokio::spawn(handle_https_client(client, routes));
-                            }
-                            "https-terminate" => {
-                                if let Some(acceptor) = tls_acceptor.clone() {
-                                    tokio::spawn(handle_https_terminated_client(client, routes, acceptor));
-                                }
-                            }
-                            _ => {
-                                tokio::spawn(handle_http_client(client, routes));
-                            }
+        match listener.accept().await {
+            Ok((client, _)) => {
+                // Existing connections keep their snapshot. The next handshake
+                // sees the new routes and certificate without rebinding the port.
+                let ListenerConfig { routes, tls } = config.borrow().clone();
+                match mode.as_str() {
+                    "https-passthrough" => {
+                        tokio::spawn(handle_https_client(client, routes));
+                    }
+                    "https-terminate" => {
+                        if let Some(acceptor) = tls {
+                            tokio::spawn(handle_https_terminated_client(client, routes, acceptor));
                         }
                     }
-                    Err(e) => {
-                        add_log("error", "反代", &format!("reverse proxy accept failed: {}", e));
+                    _ => {
+                        tokio::spawn(handle_http_client(client, routes));
                     }
                 }
+            }
+            Err(error) => {
+                add_log("error", "反代", &format!("接收连接失败：{error}"));
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
         }
     }
@@ -574,13 +611,83 @@ impl ReverseProxyManager {
         }
     }
 
+    async fn stop_listener(&mut self, key: &str) {
+        if let Some(mut listener) = self.active.remove(key) {
+            listener.task.abort();
+            let _ = (&mut listener.task).await;
+        }
+    }
+
+    async fn apply_listener(
+        &mut self,
+        key: &str,
+        mode: String,
+        addr: String,
+        port: u16,
+        routes: Vec<RouteRule>,
+    ) -> &'static str {
+        if routes.is_empty() {
+            self.stop_listener(key).await;
+            return "证书缺失";
+        }
+        if let Some(active) = self.active.get(key) {
+            if active.task.is_finished() {
+                self.stop_listener(key).await;
+            } else if active.config.borrow().routes.as_ref() == routes.as_slice() {
+                return "正常";
+            }
+        }
+        let tls = if mode == "https-terminate" {
+            match build_tls_acceptor(&routes) {
+                Ok(acceptor) => Some(acceptor),
+                Err(error) => {
+                    add_log("error", "反代", &error);
+                    return "证书错误";
+                }
+            }
+        } else {
+            None
+        };
+        let snapshot = ListenerConfig {
+            routes: routes.into(),
+            tls,
+        };
+        if let Some(active) = self.active.get(key) {
+            active.config.send_replace(snapshot);
+            return "正常";
+        }
+
+        let endpoint = format_socket_endpoint(&addr, port, "::");
+        match TcpListener::bind(&endpoint).await {
+            Ok(listener) => {
+                let (config, receiver) = watch::channel(snapshot);
+                let task = tokio::spawn(accept_loop(listener, mode, receiver));
+                self.active
+                    .insert(key.to_string(), ActiveListener { config, task });
+                add_log("info", "反代", &format!("反代监听已启动：{endpoint}"));
+                "正常"
+            }
+            Err(error) => {
+                add_log(
+                    "error",
+                    "反代",
+                    &format!("反代监听 {endpoint} 失败：{error}"),
+                );
+                if error.kind() == std::io::ErrorKind::AddrInUse {
+                    "冲突"
+                } else {
+                    "错误"
+                }
+            }
+        }
+    }
+
     pub async fn apply_rules(
         &mut self,
         rules: &[ReverseProxyRule],
     ) -> Vec<ReverseProxyApplyResult> {
         let mut results = Vec::new();
-        let mut grouped: HashMap<String, (String, String, String, u16, Vec<RouteRule>)> =
-            HashMap::new();
+        let mut grouped: HashMap<String, (String, String, u16, Vec<RouteRule>)> = HashMap::new();
 
         for rule in rules {
             if !rule.enabled {
@@ -607,19 +714,6 @@ impl ReverseProxyManager {
                 });
                 continue;
             }
-            if mode == "https-terminate"
-                && (rule.certificate_path.trim().is_empty()
-                    || rule.private_key_path.trim().is_empty()
-                    || !Path::new(rule.certificate_path.trim()).exists()
-                    || !Path::new(rule.private_key_path.trim()).exists())
-            {
-                results.push(ReverseProxyApplyResult {
-                    rule_id: rule.id.clone(),
-                    status: "证书缺失".into(),
-                });
-                continue;
-            }
-
             let listen_addr = if rule.listen_addr.trim().is_empty() {
                 "::".to_string()
             } else {
@@ -628,8 +722,8 @@ impl ReverseProxyManager {
             let key = listener_key(rule);
             grouped
                 .entry(key)
-                .or_insert_with(|| (protocol, mode, listen_addr, rule.listen_port, Vec::new()))
-                .4
+                .or_insert_with(|| (mode, listen_addr, rule.listen_port, Vec::new()))
+                .3
                 .push(rule_to_route(rule));
         }
 
@@ -641,104 +735,41 @@ impl ReverseProxyManager {
             .cloned()
             .collect::<Vec<_>>();
         for key in to_stop {
-            if let Some(active) = self.active.remove(&key) {
-                active.cancel.cancel();
-                add_log(
-                    "info",
-                    "反代",
-                    &format!("reverse proxy listener [{}] stopped", key),
-                );
-            }
+            self.stop_listener(&key).await;
         }
 
-        for (key, (protocol, mode, listen_addr, listen_port, routes)) in grouped {
-            let signature = listener_signature(&protocol, &mode, &listen_addr, listen_port, &routes);
-            if self
+        for (key, (mode, addr, port, routes)) in grouped {
+            let ids: Vec<_> = routes.iter().map(|route| route.id.clone()).collect();
+            let previous = self
                 .active
                 .get(&key)
-                .is_some_and(|active| active.signature == signature)
-            {
-                for route in routes {
-                    results.push(ReverseProxyApplyResult {
-                        rule_id: route.id,
-                        status: "正常".into(),
-                    });
-                }
-                continue;
-            }
-
-            if let Some(active) = self.active.remove(&key) {
-                active.cancel.cancel();
-            }
-
-            let tls_acceptor = if mode == "https-terminate" {
-                match build_tls_acceptor(&routes) {
-                    Ok(acceptor) => Some(acceptor),
-                    Err(e) => {
-                        add_log(
-                            "error",
-                            "鍙嶄唬",
-                            &format!("reverse proxy TLS config [{}] failed: {}", key, e),
-                        );
-                        for route in routes {
-                            results.push(ReverseProxyApplyResult {
-                                rule_id: route.id,
-                                status: "证书错误".into(),
-                            });
-                        }
+                .map(|listener| listener.config.borrow().routes.clone());
+            let (routes, errors) = if mode == "https-terminate" {
+                match tokio::task::spawn_blocking(move || prepare_tls_routes(routes, previous))
+                    .await
+                {
+                    Ok(prepared) => prepared,
+                    Err(error) => {
+                        add_log("error", "反代", &format!("加载 TLS 配置失败：{error}"));
+                        results.extend(ids.into_iter().map(|rule_id| ReverseProxyApplyResult {
+                            rule_id,
+                            status: "证书错误".into(),
+                        }));
                         continue;
                     }
                 }
             } else {
-                None
+                (routes, HashMap::new())
             };
-
-            let listen_endpoint = format_socket_endpoint(&listen_addr, listen_port, "::");
-            match TcpListener::bind(&listen_endpoint).await {
-                Ok(listener) => {
-                    let cancel = CancellationToken::new();
-                    for route in &routes {
-                        results.push(ReverseProxyApplyResult {
-                            rule_id: route.id.clone(),
-                            status: "正常".into(),
-                        });
-                    }
-                    tokio::spawn(accept_loop(
-                        listener,
-                        mode,
-                        routes.into(),
-                        tls_acceptor,
-                        cancel.clone(),
-                    ));
-                    self.active
-                        .insert(key.clone(), ActiveListener { cancel, signature });
-                    add_log(
-                        "info",
-                        "反代",
-                        &format!("reverse proxy listener [{}] started", listen_endpoint),
-                    );
-                }
-                Err(e) => {
-                    let status = if e.kind() == std::io::ErrorKind::AddrInUse {
-                        "冲突"
-                    } else {
-                        "错误"
-                    };
-                    add_log(
-                        "error",
-                        "反代",
-                        &format!("reverse proxy listener [{}] failed: {}", listen_endpoint, e),
-                    );
-                    for route in routes {
-                        results.push(ReverseProxyApplyResult {
-                            rule_id: route.id,
-                            status: status.into(),
-                        });
-                    }
-                }
+            let status = self.apply_listener(&key, mode, addr, port, routes).await;
+            for rule_id in ids {
+                let status = errors.get(&rule_id).copied().unwrap_or(status);
+                results.push(ReverseProxyApplyResult {
+                    rule_id,
+                    status: status.into(),
+                });
             }
         }
-
         results
     }
 }
@@ -792,14 +823,23 @@ mod tests {
 
         let first = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let second = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let route = |host: &str, listener: &TcpListener| rule_to_route(&ReverseProxyRule {
-            domain: host.into(), backend_ip: "127.0.0.1".into(),
-            backend_port: listener.local_addr().unwrap().port(), ..Default::default()
-        });
+        let route = |host: &str, listener: &TcpListener| {
+            rule_to_route(&ReverseProxyRule {
+                domain: host.into(),
+                backend_ip: "127.0.0.1".into(),
+                backend_port: listener.local_addr().unwrap().port(),
+                ..Default::default()
+            })
+        };
         let routes: Arc<[_]> = [route("a.test", &first), route("b.test", &second)].into();
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            tokio::join!(exchange(first, "a.test", routes.clone()), exchange(second, "b.test", routes));
-        }).await.unwrap();
+            tokio::join!(
+                exchange(first, "a.test", routes.clone()),
+                exchange(second, "b.test", routes)
+            );
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
@@ -824,5 +864,70 @@ mod tests {
         assert_eq!(results[0].rule_id, "rule-1");
         assert_eq!(results[0].status, "证书缺失");
         assert!(manager.active.is_empty());
+    }
+
+    #[tokio::test]
+    async fn same_path_renewal_keeps_working_tls_until_the_new_pair_is_valid() {
+        use rustls::{ClientConfig, RootCertStore};
+        use tokio_rustls::TlsConnector;
+
+        let dir = std::env::temp_dir().join(format!("homenet-tls-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let first = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let next = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let mut roots = RootCertStore::empty();
+        roots.add(first.cert.der().clone()).unwrap();
+        roots.add(next.cert.der().clone()).unwrap();
+        let port = TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let rule = ReverseProxyRule {
+            id: "rotate".into(),
+            enabled: true,
+            protocol: "HTTPS".into(),
+            tls: "auto".into(),
+            domain: "localhost".into(),
+            listen_addr: "127.0.0.1".into(),
+            listen_port: port,
+            backend_ip: "127.0.0.1".into(),
+            backend_port: 8080,
+            certificate_path: dir.join("fullchain.pem").display().to_string(),
+            private_key_path: dir.join("key.pem").display().to_string(),
+            ..Default::default()
+        };
+        let mut manager = ReverseProxyManager::new();
+        for (cert, key, expected, status) in [
+            (&first, &first, &first, "正常"),
+            (&next, &first, &first, "证书错误"),
+            (&next, &next, &next, "正常"),
+        ] {
+            fs::write(&rule.certificate_path, cert.cert.pem()).unwrap();
+            fs::write(&rule.private_key_path, key.signing_key.serialize_pem()).unwrap();
+            let results = manager.apply_rules(std::slice::from_ref(&rule)).await;
+            assert_eq!(results[0].status, status);
+            let client = ClientConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots.clone())
+            .with_no_client_auth();
+            let socket = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let connection = TlsConnector::from(Arc::new(client))
+                .connect("localhost".try_into().unwrap(), socket);
+            let stream = tokio::time::timeout(std::time::Duration::from_secs(5), connection)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                &stream.get_ref().1.peer_certificates().unwrap()[0],
+                expected.cert.der()
+            );
+        }
+        manager.apply_rules(&[]).await;
+        fs::remove_dir_all(dir).unwrap();
     }
 }
