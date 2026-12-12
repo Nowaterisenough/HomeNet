@@ -500,28 +500,26 @@ export default function DeviceDdnsPanel({
     try {
       const payload = await saveSelectedConfig(false);
       if (!payload) return;
-      const result = await invokeCommand<string>("trigger_device_ddns_update", {
-        config: payload,
-      });
+      const acceptScan = inventory.captureSyncScan();
+      const report = await invokeCommand<{
+        message: string;
+        offline: boolean;
+        devices: LanDevice[];
+      }>("trigger_device_ddns_update", { config: payload });
+      const latest = acceptScan(report.devices);
       const nextConfigs = await loadConfigsData();
       const nextRows = buildDdnsRows(
-        devices,
+        withBoundDevices(latest, nextConfigs),
         nextConfigs,
         ddnsBindingKey(payload),
       );
       syncDraftWithSelection(nextConfigs, nextRows);
-      setStatusMessage(result || "设备 DDNS 已同步");
-      setMessageType("success");
+      setStatusMessage(report.message || "设备 DDNS 已同步");
+      setMessageType(report.offline ? "info" : "success");
       notifyDataChanged();
     } catch (error) {
-      if (String(error) === offlineDdnsResult) {
-        setStatusMessage(offlineDdnsResult);
-        setMessageType("info");
-        await inventory.refresh();
-      } else {
-        setStatusMessage(`设备 DDNS 同步失败：${String(error)}`);
-        setMessageType("error");
-      }
+      setStatusMessage(`设备 DDNS 同步失败：${String(error)}`);
+      setMessageType("error");
     } finally {
       setSyncing(false);
       window.setTimeout(() => setStatusMessage(""), 5200);

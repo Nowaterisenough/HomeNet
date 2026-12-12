@@ -26,7 +26,11 @@ pub struct TraySnapshot {
     logs: Vec<LogEntry>,
 }
 
-fn service_summaries(config: &AppConfig, webdav: WebDavRuntimeStatus) -> Vec<ServiceSummary> {
+fn service_summaries(
+    config: &AppConfig,
+    webdav: WebDavRuntimeStatus,
+    bindings: &[config::DeviceDdnsConfig],
+) -> Vec<ServiceSummary> {
     let mut services = Vec::new();
     if config.ddns.enabled {
         services.push(ServiceSummary {
@@ -38,7 +42,7 @@ fn service_summaries(config: &AppConfig, webdav: WebDavRuntimeStatus) -> Vec<Ser
             enabled: true,
         });
     }
-    for binding in commands::active_device_ddns_configs(config) {
+    for binding in bindings {
         services.push(ServiceSummary {
             id: format!(
                 "ddns:{}:{}:{}:{}",
@@ -55,7 +59,7 @@ fn service_summaries(config: &AppConfig, webdav: WebDavRuntimeStatus) -> Vec<Ser
             } else if binding.last_result.is_empty() {
                 "等待同步".into()
             } else {
-                binding.last_result
+                binding.last_result.clone()
             },
             enabled: binding.enabled,
         });
@@ -133,7 +137,7 @@ pub async fn get_tray_snapshot(
         runtime,
         binding_count: bindings.len(),
         enabled_binding_count: bindings.iter().filter(|binding| binding.enabled).count(),
-        services: service_summaries(&config, webdav),
+        services: service_summaries(&config, webdav, &bindings),
         logs: config::get_logs(12).into_iter().rev().collect(),
     })
 }
@@ -173,7 +177,8 @@ mod tests {
             endpoint: String::new(),
             active_since: String::new(),
         };
-        let services = service_summaries(&config, webdav);
+        let bindings = commands::active_device_ddns_configs(&config);
+        let services = service_summaries(&config, webdav, &bindings);
         assert_eq!(
             services
                 .iter()
@@ -181,7 +186,7 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(commands::active_device_ddns_configs(&config).len(), 1);
+        assert_eq!(bindings.len(), 1);
     }
 
     #[test]
@@ -195,7 +200,7 @@ mod tests {
             endpoint: String::new(),
             active_since: String::new(),
         };
-        let summaries = serde_json::to_string(&service_summaries(&config, webdav)).unwrap();
+        let summaries = serde_json::to_string(&service_summaries(&config, webdav, &[])).unwrap();
         assert!(!summaries.contains("secret-not-for-the-popover"));
         assert!(!summaries.contains("access_key"));
         assert!(!summaries.contains("private_key"));

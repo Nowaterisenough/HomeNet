@@ -304,7 +304,7 @@ export default function App() {
   useEffect(() => {
     loadAutoStart();
     loadAutoUpdateCheck();
-    const refresh = () => void loadRuntimeStatus();
+    const refresh = () => void loadRuntimeStatus(true);
     window.addEventListener("homenet:refresh-status", refresh);
 
     const stop = pollWhileVisible(() => void loadRuntimeStatus(true), 10000);

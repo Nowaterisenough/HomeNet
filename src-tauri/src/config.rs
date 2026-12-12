@@ -937,6 +937,9 @@ fn get_log_buffer() -> &'static Mutex<VecDeque<LogEntry>> {
 
 /// Add a log entry to the in-memory ring buffer.
 pub fn add_log(level: &str, module: &str, message: &str) {
+    if level == "debug" && !tracing::enabled!(tracing::Level::DEBUG) {
+        return;
+    }
     let entry = LogEntry {
         id: Uuid::new_v4().to_string(),
         time: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),

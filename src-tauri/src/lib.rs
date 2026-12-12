@@ -8,6 +8,7 @@ pub(crate) mod device_discovery;
 mod forward;
 mod logging;
 mod reverse_proxy;
+mod scan_coordinator;
 mod status_snapshot;
 mod tray;
 mod webdav;
@@ -55,6 +56,7 @@ pub fn run() {
         ddns_config_changed: tokio::sync::watch::channel(()).0,
         config: Mutex::new(app_config),
         renewals: TokioMutex::default(),
+        scans: scan_coordinator::ScanCoordinator::default(),
         forward_manager: TokioMutex::new(forward::manager::ForwardManager::new()),
         reverse_proxy_manager: TokioMutex::new(reverse_proxy::ReverseProxyManager::new()),
         webdav_manager: TokioMutex::new(webdav::WebDavManager::new()),
@@ -211,7 +213,10 @@ async fn ddns_background_task(app: tauri::AppHandle) {
         } else if last_attempt.is_none_or(|last| now >= last + interval) {
             last_attempt = Some(now);
             let (ipv4, ipv6) = if ddns_config.record_type == "AAAA" {
-                (String::new(), ddns::get_local_ipv6_for_interface(&ipv6_interface))
+                (
+                    String::new(),
+                    ddns::fresh_local_ipv6(ipv6_interface.clone()).await,
+                )
             } else {
                 (ddns::get_public_ipv4().await, String::new())
             };
@@ -320,8 +325,8 @@ async fn device_ddns_background_task(app: tauri::AppHandle) {
         let configs = commands::active_device_ddns_configs(&state.config.lock().unwrap());
         let (due, next) = schedule.due(configs, Instant::now(), chrono::Local::now());
         if !due.is_empty() {
-            match commands::refresh_device_addresses(&due).await {
-                Ok(devices) => sync_due_devices(&state, due, &devices).await,
+            match commands::refresh_device_addresses(&state, &due).await {
+                Ok(devices) => commands::device_sync::sync_due_devices(&state, due, &devices).await,
                 Err(error) => config::add_log(
                     "error", "设备DDNS", &format!("刷新设备地址失败，本轮跳过同步：{error}"),
                 ),
@@ -335,98 +340,6 @@ async fn device_ddns_background_task(app: tauri::AppHandle) {
             },
             None => {
                 let _ = changed.changed().await;
-            }
-        }
-    }
-}
-
-async fn sync_due_devices(
-    state: &commands::AppState,
-    device_configs: Vec<config::DeviceDdnsConfig>,
-    devices: &[device_discovery::LanDevice],
-) {
-    for device_config in device_configs {
-        let identity = commands::device_ddns_identity(&device_config);
-        let domain = commands::device_ddns_domain(&device_config);
-        // A binding can be edited or disabled while a shared scan is in flight.
-        if !commands::device_binding_is_current(state, &device_config, &identity) {
-            continue;
-        }
-
-        let Some(ip) = commands::resolve_device_record_value(&device_config, devices) else {
-            if let Err(error) = record_device_ddns_offline(state, &device_config, &identity) {
-                config::add_log("error", "设备DDNS", &format!("设备 DDNS 离线状态写入失败：{domain}，{error}"));
-            }
-            continue;
-        };
-
-        match commands::update_device_ddns_record(&device_config, ip).await {
-            Ok(result) => {
-                match commands::apply_device_ddns_status_if_current(
-                    state,
-                    &identity,
-                    Some(ip.to_owned()),
-                    result.clone(),
-                    Some(true),
-                    true,
-                ) {
-                    Ok(true) => config::add_log(
-                        "info",
-                        "设备DDNS",
-                        &format!(
-                            "设备 DDNS 定时更新完成：{} -> {}，{}",
-                            domain, ip, result
-                        ),
-                    ),
-                    Ok(false) => config::add_log(
-                        "warn",
-                        "设备DDNS",
-                        &format!(
-                            "设备 DDNS 定时更新完成但配置已变化，结果未写入：{} -> {}，{}",
-                            domain, ip, result
-                        ),
-                    ),
-                    Err(error) => config::add_log(
-                        "error",
-                        "设备DDNS",
-                        &format!(
-                            "设备 DDNS 定时更新完成但结果写入失败：{} -> {}，{}；{}",
-                            domain, ip, result, error
-                        ),
-                    ),
-                }
-            }
-            Err(error) => {
-                match commands::apply_device_ddns_status_if_current(
-                    state,
-                    &identity,
-                    None,
-                    error.clone(),
-                    Some(true),
-                    true,
-                ) {
-                    Ok(true) => config::add_log(
-                        "error",
-                        "设备DDNS",
-                        &format!("设备 DDNS 定时更新失败：{}，{}", domain, error),
-                    ),
-                    Ok(false) => config::add_log(
-                        "warn",
-                        "设备DDNS",
-                        &format!(
-                            "设备 DDNS 定时更新失败但配置已变化，失败结果未写入：{}，{}",
-                            domain, error
-                        ),
-                    ),
-                    Err(save_error) => config::add_log(
-                        "error",
-                        "设备DDNS",
-                        &format!(
-                            "设备 DDNS 定时更新失败且结果写入失败：{}，{}；{}",
-                            domain, error, save_error
-                        ),
-                    ),
-                }
             }
         }
     }

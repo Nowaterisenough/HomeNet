@@ -253,3 +253,25 @@ test("a cache-only refresh keeps the last confirmed sighting until the device re
   const returned = device({ last_seen: "2026-11-25T14:40:00Z" });
   assert.deepEqual(mergeDiscoveredDevices(offline, [returned]), [returned]);
 });
+
+test("a manual DDNS result updates the inventory without rescanning or overriding later scans", async () => {
+  let calls = 0;
+  const inventory = createDeviceInventory({
+    loadDevices: async () => {
+      calls++;
+      return [device({ display_name: "new scan" })];
+    },
+    loadConfigs: async () => [],
+  });
+  inventory.captureSyncScan()([device({ display_name: "manual" })]);
+  assert.equal(calls, 0);
+  assert.equal(inventory.getSnapshot().devices[0].display_name, "manual");
+  const slowManual = inventory.captureSyncScan();
+  await inventory.refresh();
+  slowManual([]);
+  assert.equal(calls, 1);
+  assert.equal(inventory.getSnapshot().devices[0].display_name, "new scan");
+  assert.equal(inventory.getSnapshot().devices[0].online, true);
+  inventory.captureSyncScan()([]);
+  assert.equal(inventory.getSnapshot().devices[0].online, false);
+});

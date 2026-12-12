@@ -60,9 +60,10 @@ pub struct AliyunDdns {
 
 impl AliyunDdns {
     pub fn new(config: DdnsConfig) -> Self {
+        static CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
         Self {
             config,
-            client: Client::new(),
+            client: CLIENT.get_or_init(Client::new).clone(),
         }
     }
 
@@ -391,12 +392,13 @@ impl AliyunDdns {
         let response = self
             .client
             .get(url)
+            .timeout(std::time::Duration::from_secs(15))
             .send()
             .await
-            .map_err(|e| format!("HTTP 请求失败: {}", e))?
+            .map_err(|e| format!("HTTP 请求失败: {}", e.without_url()))?
             .json::<AliyunResponse>()
             .await
-            .map_err(|e| format!("解析响应失败: {}", e))?;
+            .map_err(|e| format!("解析响应失败: {}", e.without_url()))?;
 
         Ok(response)
     }

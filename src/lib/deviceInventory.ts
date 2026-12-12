@@ -36,6 +36,7 @@ export function createDeviceInventory(source: InventorySource) {
   let pending: Promise<void> | null = null;
   let lastRefresh: number | null = null;
   let configGeneration = 0;
+  let scanGeneration = 0;
   let owners = 0;
   let stopTimer: (() => void) | undefined;
   const schedule =
@@ -64,8 +65,32 @@ export function createDeviceInventory(source: InventorySource) {
     }
   }
 
+  function publishScan(devices: LanDevice[]) {
+    lastRefresh = (source.now ?? Date.now)();
+    publish({
+      devices: mergeDiscoveredDevices(state.devices, devices),
+      devicesLoaded: true,
+      lastScan: lastRefresh,
+      deviceError: "",
+    });
+  }
+
+  // A manual DDNS sync already scanned the LAN. Reuse that snapshot unless
+  // another scan started while the DNS provider was processing the update.
+  function captureSyncScan() {
+    const generation = scanGeneration;
+    return (devices: LanDevice[]) => {
+      if (generation === scanGeneration) {
+        ++scanGeneration;
+        publishScan(devices);
+      }
+      return state.devices;
+    };
+  }
+
   function refresh() {
     if (pending) return pending;
+    const generation = ++scanGeneration;
     lastRefresh = (source.now ?? Date.now)();
     publish({ loading: true });
     pending = (async () => {
@@ -75,14 +100,9 @@ export function createDeviceInventory(source: InventorySource) {
         (async () => {
           try {
             const devices = await source.loadDevices();
-            lastRefresh = (source.now ?? Date.now)();
-            publish({
-              devices: mergeDiscoveredDevices(state.devices, devices),
-              devicesLoaded: true,
-              lastScan: lastRefresh,
-              deviceError: "",
-            });
+            if (generation === scanGeneration) publishScan(devices);
           } catch (error) {
+            if (generation !== scanGeneration) return;
             publish({
               deviceError: `读取局域网设备失败：${String(error)}；保留上次结果`,
             });
@@ -105,6 +125,7 @@ export function createDeviceInventory(source: InventorySource) {
       };
     },
     refresh,
+    captureSyncScan,
     refreshConfigs,
     start() {
       if (owners++ === 0) {

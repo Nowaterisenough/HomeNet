@@ -1,4 +1,6 @@
 pub mod aliyun;
+mod display;
+pub use display::{display_local_ipv6, fresh_local_ipv6};
 
 use crate::config::add_log;
 use serde::{Deserialize, Serialize};
@@ -59,7 +61,7 @@ pub async fn get_public_ipv4() -> String {
             Ok(resp) => {
                 if let Ok(body) = resp.text().await {
                     let ip = body.trim().to_string();
-                    if !ip.is_empty() && ip.len() < 50 {
+                    if ip.parse::<std::net::Ipv4Addr>().is_ok() {
                         return ip;
                     }
                 }
@@ -154,11 +156,7 @@ pub fn get_local_ipv6_for_interface(interface_name: &str) -> String {
                 ),
             );
         } else {
-            add_log(
-                "warn",
-                "DDNS",
-                &format!("鏈壘鍒扮粦瀹氱綉鍗★細{}", selected),
-            );
+            add_log("warn", "DDNS", &format!("未找到绑定网卡：{}", selected));
         }
         return String::new();
     }

@@ -1,3 +1,4 @@
+pub(crate) mod device_sync;
 pub(crate) mod renewals;
 pub(crate) mod rules;
 use crate::config_store::{read_config, update_config};
@@ -40,6 +41,7 @@ pub struct AppState {
     pub ddns_config_changed: tokio::sync::watch::Sender<()>,
     pub config: Mutex<AppConfig>,
     pub renewals: TokioMutex<renewals::RenewalSchedule>,
+    pub scans: crate::scan_coordinator::ScanCoordinator,
     pub forward_manager: TokioMutex<ForwardManager>,
     pub reverse_proxy_manager: TokioMutex<ReverseProxyManager>,
     pub webdav_manager: TokioMutex<WebDavManager>,
@@ -1120,12 +1122,19 @@ pub(crate) async fn update_device_ddns_record(
     }
 }
 
-fn runtime_ddns_status(config: &AppConfig) -> &'static str {
-    if config.ddns.enabled
-        || active_device_ddns_configs(config)
-            .iter()
-            .any(|item| item.enabled)
+// Stored bindings are normalized on load and at mutation time. Read-only
+// summaries need neither a second deduplication nor copies of the credentials.
+pub(crate) fn device_bindings(config: &AppConfig) -> &[DeviceDdnsConfig] {
+    if config.device_ddns_configs.is_empty() && device_ddns_has_device_selector(&config.device_ddns)
     {
+        std::slice::from_ref(&config.device_ddns)
+    } else {
+        &config.device_ddns_configs
+    }
+}
+
+fn runtime_ddns_status(config: &AppConfig) -> &'static str {
+    if config.ddns.enabled || device_bindings(config).iter().any(|item| item.enabled) {
         "运行中"
     } else {
         "已停止"
@@ -1133,18 +1142,13 @@ fn runtime_ddns_status(config: &AppConfig) -> &'static str {
 }
 
 fn latest_enabled_device_ddns_update_time(config: &AppConfig) -> Option<String> {
-    active_device_ddns_configs(config)
-        .into_iter()
+    device_bindings(config)
+        .iter()
         .filter(|item| item.enabled)
-        .filter_map(|item| {
-            let last_update_time = item.last_update_time.trim();
-            if last_update_time.is_empty() {
-                None
-            } else {
-                Some(last_update_time.to_string())
-            }
-        })
+        .map(|item| item.last_update_time.trim())
+        .filter(|time| !time.is_empty())
         .max()
+        .map(str::to_owned)
 }
 
 fn latest_runtime_ddns_update_time(config: &AppConfig) -> String {
@@ -1406,25 +1410,24 @@ pub async fn get_runtime_status(
     state: State<'_, AppState>,
     allow_cached: Option<bool>,
 ) -> Result<RuntimeStatus, String> {
-    let cfg = read_config(&state.config)?.clone();
-
+    let interface = read_config(&state.config)?.ipv6_interface.clone();
+    let cached = allow_cached.unwrap_or(false);
+    let (ipv4, ipv6) = tokio::join!(
+        crate::ddns::display_public_ipv4(cached),
+        crate::ddns::display_local_ipv6(interface, cached),
+    );
+    let cfg = read_config(&state.config)?;
     let enabled_count = cfg.forward_rules.iter().filter(|r| r.enabled).count();
     let enabled_reverse_proxy_count = cfg.reverse_proxy_rules.iter().filter(|r| r.enabled).count();
-
-    // Uptime: how long the process has been running (seconds).
-    // Use sysinfo to get process start time; fallback to 0.
     let uptime = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs().saturating_sub(start_time_secs()))
         .unwrap_or(0);
 
-    let ipv4 = crate::ddns::display_public_ipv4(allow_cached.unwrap_or(false)).await;
-    let ipv6 = crate::ddns::get_local_ipv6_for_interface(&cfg.ipv6_interface);
-
     Ok(RuntimeStatus {
         version: env!("CARGO_PKG_VERSION").to_string(),
-        public_ipv4: ipv4.clone(),
-        public_ipv6: ipv6.clone(),
+        public_ipv4: ipv4,
+        public_ipv6: ipv6,
         ddns_status: runtime_ddns_status(&cfg).to_string(),
         last_update_time: latest_runtime_ddns_update_time(&cfg),
         rule_count: cfg.forward_rules.len() as u32,
@@ -1475,14 +1478,23 @@ pub async fn trigger_ddns_update(
     state: State<'_, AppState>,
     config: Option<DdnsConfig>,
 ) -> Result<String, String> {
-    let cfg = read_config(&state.config)?.clone();
-    let ddns_config = config.unwrap_or(cfg.ddns);
+    let ddns_config = match config {
+        Some(config) => config,
+        None => read_config(&state.config)?.ddns.clone(),
+    };
     if !ddns_config.enabled {
         return Err("DDNS 未启用".to_string());
     }
     validate_ddns_config(&ddns_config)?;
-    let ipv4 = crate::ddns::get_public_ipv4().await;
-    let ipv6 = crate::ddns::get_local_ipv6_for_interface(&cfg.ipv6_interface);
+    let (ipv4, ipv6) = if ddns_config.record_type.eq_ignore_ascii_case("AAAA") {
+        let interface = read_config(&state.config)?.ipv6_interface.clone();
+        (
+            String::new(),
+            crate::ddns::fresh_local_ipv6(interface).await,
+        )
+    } else {
+        (crate::ddns::get_public_ipv4().await, String::new())
+    };
     let domain = ddns_domain(&ddns_config);
     let client = crate::ddns::aliyun::AliyunDdns::new(ddns_config);
     let result = client.update_record(&ipv4, &ipv6).await?;
@@ -1542,18 +1554,22 @@ pub async fn set_ipv6_interface(
 #[tauri::command]
 pub async fn list_lan_devices(state: State<'_, AppState>) -> Result<Vec<LanDevice>, String> {
     let configs = active_device_ddns_configs(&*read_config(&state.config)?);
-    refresh_device_addresses(&configs).await
+    refresh_device_addresses(&state, &configs)
+        .await
+        .map(std::sync::Arc::unwrap_or_clone)
 }
 
 pub(crate) async fn refresh_device_addresses(
+    state: &AppState,
     configs: &[DeviceDdnsConfig],
-) -> Result<Vec<LanDevice>, String> {
-    let hints = device_discovery_hints(configs);
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::device_discovery::scan_lan_devices_with_hints(&hints)
-    })
-    .await
-    .map_err(|error| format!("扫描局域网设备失败：{error}"))?
+) -> Result<std::sync::Arc<Vec<LanDevice>>, String> {
+    state
+        .scans
+        .run(
+            device_discovery_hints(configs),
+            crate::device_discovery::scan_lan_devices_with_hints,
+        )
+        .await
 }
 
 #[tauri::command]
@@ -1654,11 +1670,18 @@ pub async fn get_device_ddns_current_record(state: State<'_, AppState>) -> Resul
     client.describe_record().await
 }
 
+#[derive(Serialize)]
+pub struct DeviceSyncReport {
+    message: String,
+    offline: bool,
+    devices: Vec<LanDevice>,
+}
+
 #[tauri::command]
 pub async fn trigger_device_ddns_update(
     state: State<'_, AppState>,
     config: Option<DeviceDdnsConfig>,
-) -> Result<String, String> {
+) -> Result<DeviceSyncReport, String> {
     let (device_config, hint_configs) = {
         let cfg = read_config(&state.config)?;
         let device_config = match config {
@@ -1687,13 +1710,17 @@ pub async fn trigger_device_ddns_update(
     validate_device_ddns_config(&device_config)?;
 
     let was_saved = device_binding_is_current(&state, &device_config, &identity);
-    let devices = refresh_device_addresses(&hint_configs).await?;
+    let devices = refresh_device_addresses(&state, &hint_configs).await?;
     if was_saved && !device_binding_is_current(&state, &device_config, &identity) {
         return Err("地址刷新期间 DDNS 绑定已变更，请重新同步".into());
     }
     let Some(ip) = resolve_device_record_value(&device_config, &devices) else {
         crate::record_device_ddns_offline(&state, &device_config, &identity)?;
-        return Err(crate::DEVICE_DDNS_OFFLINE_RESULT.into());
+        return Ok(DeviceSyncReport {
+            message: crate::DEVICE_DDNS_OFFLINE_RESULT.into(),
+            offline: true,
+            devices: std::sync::Arc::unwrap_or_clone(devices),
+        });
     };
     let domain = device_ddns_domain(&device_config);
     let update_result = update_device_ddns_record(&device_config, ip).await;
@@ -1726,7 +1753,11 @@ pub async fn trigger_device_ddns_update(
                 "设备DDNS",
                 &format!("设备 DDNS 手动更新完成：{} -> {}，{}", domain, ip, result),
             );
-            Ok(result)
+            Ok(DeviceSyncReport {
+                message: result,
+                offline: false,
+                devices: std::sync::Arc::unwrap_or_clone(devices),
+            })
         }
         Err(error) => {
             match apply_device_ddns_status_if_current(

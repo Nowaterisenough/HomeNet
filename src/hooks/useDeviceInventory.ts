@@ -28,6 +28,7 @@ export function useDeviceInventory(poll: boolean) {
     ...state,
     devices,
     refresh: inventory.refresh,
+    captureSyncScan: inventory.captureSyncScan,
     refreshConfigs: inventory.refreshConfigs,
   };
 }
