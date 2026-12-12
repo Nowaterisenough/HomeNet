@@ -7,7 +7,7 @@ use crate::{
     webdav::WebDavRuntimeStatus,
 };
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub struct ServiceSummary {
     id: String,
     page: &'static str,
@@ -15,11 +15,26 @@ pub struct ServiceSummary {
     detail: String,
     status: String,
     enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    listen_port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    record_key: Option<(String, String, String)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    certificate_expires_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    renewal_failed: Option<bool>,
 }
 
 #[derive(Serialize)]
 pub struct TraySnapshot {
     runtime: RuntimeStatus,
+    #[serde(flatten)]
+    overview: ServiceOverview,
+}
+
+#[derive(Serialize)]
+pub struct ServiceOverview {
+    enabled_account_count: usize,
     binding_count: usize,
     enabled_binding_count: usize,
     services: Vec<ServiceSummary>,
@@ -40,6 +55,7 @@ fn service_summaries(
             detail: config.ddns.domain.clone(),
             status: "已启用".into(),
             enabled: true,
+            ..Default::default()
         });
     }
     for binding in bindings {
@@ -62,6 +78,8 @@ fn service_summaries(
                 binding.last_result.clone()
             },
             enabled: binding.enabled,
+            record_key: config::device_ddns_record_key(binding),
+            ..Default::default()
         });
     }
     for rule in &config.forward_rules {
@@ -79,6 +97,8 @@ fn service_summaries(
             ),
             status: rule_status(rule.enabled, &rule.status),
             enabled: rule.enabled,
+            listen_port: Some(rule.listen_port),
+            ..Default::default()
         });
     }
     for rule in &config.reverse_proxy_rules {
@@ -92,6 +112,11 @@ fn service_summaries(
             ),
             status: rule_status(rule.enabled, &rule.status),
             enabled: rule.enabled,
+            listen_port: Some(rule.listen_port),
+            certificate_expires_at: (rule.tls == "auto" && !rule.certificate_expires_at.is_empty())
+                .then(|| rule.certificate_expires_at.clone()),
+            renewal_failed: (rule.tls == "auto").then_some(!rule.certificate_last_error.is_empty()),
+            ..Default::default()
         });
     }
     services.push(ServiceSummary {
@@ -109,6 +134,7 @@ fn service_summaries(
             _ => "已停用".into(),
         },
         enabled: config.webdav.enabled,
+        ..Default::default()
     });
     services
 }
@@ -130,15 +156,27 @@ pub async fn get_tray_snapshot(
     allow_cached: Option<bool>,
 ) -> Result<TraySnapshot, String> {
     let runtime = commands::get_runtime_status(state.clone(), allow_cached).await?;
+    let overview = service_overview(&state, 12).await?;
+    Ok(TraySnapshot { runtime, overview })
+}
+
+// This projection never invokes address discovery or sends credentials, key
+// paths or ACME errors to the overview. The tray uses the same service list.
+#[tauri::command]
+pub async fn get_service_overview(state: State<'_, AppState>) -> Result<ServiceOverview, String> {
+    service_overview(&state, 3).await
+}
+
+async fn service_overview(state: &AppState, log_count: usize) -> Result<ServiceOverview, String> {
     let webdav = state.webdav_manager.lock().await.status();
     let config = state.config.lock().map_err(|e| e.to_string())?;
     let bindings = commands::active_device_ddns_configs(&config);
-    Ok(TraySnapshot {
-        runtime,
+    Ok(ServiceOverview {
+        enabled_account_count: config.webdav.accounts.iter().filter(|a| a.enabled).count(),
         binding_count: bindings.len(),
         enabled_binding_count: bindings.iter().filter(|binding| binding.enabled).count(),
         services: service_summaries(&config, webdav, &bindings),
-        logs: config::get_logs(12).into_iter().rev().collect(),
+        logs: config::get_logs(log_count).into_iter().rev().collect(),
     })
 }
 
@@ -200,8 +238,20 @@ mod tests {
             endpoint: String::new(),
             active_since: String::new(),
         };
+        config.reverse_proxy_rules.push(config::ReverseProxyRule {
+            tls: "auto".into(),
+            enabled: true,
+            certificate_last_error: "private-error-details".into(),
+            private_key_path: "private-key-location".into(),
+            acme_access_key_secret: "private-credentials".into(),
+            certificate_expires_at: "2027-03-14T00:00:00Z".into(),
+            ..Default::default()
+        });
         let summaries = serde_json::to_string(&service_summaries(&config, webdav, &[])).unwrap();
         assert!(!summaries.contains("secret-not-for-the-popover"));
+        assert!(summaries.contains("renewal_failed"));
+        assert!(summaries.contains("2027-03-14"));
+        assert!(!summaries.contains("private-"));
         assert!(!summaries.contains("access_key"));
         assert!(!summaries.contains("private_key"));
     }

@@ -67,10 +67,18 @@ export interface ServiceSummary {
   detail: string;
   status: string;
   enabled: boolean;
+  listen_port?: number;
+  record_key?: [string, string, string];
+  certificate_expires_at?: string;
+  renewal_failed?: boolean;
 }
 
-export interface TraySnapshot {
+export interface TraySnapshot extends ServiceOverview {
   runtime: RuntimeStatus;
+}
+
+export interface ServiceOverview {
+  enabled_account_count: number;
   binding_count: number;
   enabled_binding_count: number;
   services: ServiceSummary[];

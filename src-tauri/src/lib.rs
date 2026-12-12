@@ -113,6 +113,7 @@ pub fn run() {
             commands::check_app_update,
             commands::install_app_update,
             status_snapshot::get_tray_snapshot,
+            status_snapshot::get_service_overview,
             tray::open_main_window,
             tray::take_main_page,
             tray::quit_app,
