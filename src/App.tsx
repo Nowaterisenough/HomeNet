@@ -392,12 +392,7 @@ export default function App() {
         <WebDavPanel onOpenProxy={() => setPage("proxy")} />
       </>
     ) : page === "logs" ? (
-      <>
-        <PageHeading
-          title="运行日志"
-        />
-        <LogPanel />
-      </>
+      <LogPanel />
     ) : (
       <RuntimeSettingsPanel
         uptime={statusData.uptime}

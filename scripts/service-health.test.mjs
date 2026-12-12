@@ -7,6 +7,7 @@ import {
   ruleIssue,
   serviceIssues,
 } from "../src/utils/serviceHealth.ts";
+import { filterLogs, logText } from "../src/utils/logs.ts";
 
 const now = Date.parse("2026-12-12T00:00:00Z");
 const forward = {
@@ -122,4 +123,21 @@ test("rule filters respect multiple terms, IPv6 endpoints and disabled statuses"
     1,
   );
   assert.equal(filterRules(rows, "not-present", "all").visible.length, 0);
+});
+
+test("log search combines severity, module and keywords, preserving copy order", () => {
+  const row = {
+    time: "2026-12-02 12:00:00",
+    level: "error",
+    module: "转发",
+    message: "NAS 端口 8124 冲突",
+  };
+  const rows = [row, { ...row, module: "反代" }, { ...row, level: "warning" }];
+  assert.deepEqual(filterLogs(rows, "ERROR", "转发", "8124 nas"), [row]);
+  assert.deepEqual(filterLogs(rows, "WARN", "", ""), [rows[2]]);
+  assert.deepEqual(filterLogs(rows, "", "", ""), rows);
+  assert.equal(
+    logText(row),
+    "2026-12-02 12:00:00 [ERROR] [转发] NAS 端口 8124 冲突",
+  );
 });
