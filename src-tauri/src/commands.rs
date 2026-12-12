@@ -1,6 +1,8 @@
 pub(crate) mod device_sync;
 pub(crate) mod renewals;
 pub(crate) mod rules;
+pub(crate) mod update_download;
+mod update_proxy;
 use crate::config_store::{read_config, update_config};
 use chrono::Local;
 use semver::Version;
@@ -12,10 +14,12 @@ use std::{
     sync::Mutex,
     time::Duration,
 };
-use tauri::{AppHandle, State};
+use tauri::{ipc::Channel, AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_updater::{Update, Updater, UpdaterExt};
 use tokio::sync::Mutex as TokioMutex;
+use update_download::{Progress, UpdateProgress, Verification};
+use update_proxy::UpdateNetwork;
 use url::Url;
 use uuid::Uuid;
 
@@ -126,6 +130,10 @@ struct GithubRelease {
 struct GithubReleaseAsset {
     name: String,
     browser_download_url: String,
+    #[serde(default)]
+    size: Option<u64>,
+    #[serde(default)]
+    digest: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,26 +198,42 @@ fn embedded_updater_public_key() -> Option<&'static str> {
     }
 }
 
-fn configured_app_updater(app: &AppHandle) -> Result<Updater, String> {
+fn configured_app_updater(app: &AppHandle, network: &UpdateNetwork) -> Result<Updater, String> {
     ensure_update_platform_supported()?;
     let endpoint = Url::parse(UPDATE_MANIFEST_URL).map_err(update_error_message)?;
-    app.updater_builder()
+    let mut builder = app
+        .updater_builder()
         .endpoints(vec![endpoint])
         .map_err(update_error_message)?
-        .pubkey(
-            embedded_updater_public_key()
-                .ok_or_else(|| "当前构建未嵌入更新签名公钥".to_string())?,
-        )
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(update_error_message)
+        .pubkey(embedded_updater_public_key().ok_or("当前构建未嵌入更新签名公钥")?)
+        .timeout(Duration::from_secs(30));
+    if let Some(proxy) = network.manifest_proxy() {
+        builder = builder.proxy(proxy);
+    }
+    builder.build().map_err(update_error_message)
 }
 
-async fn available_app_update(app: &AppHandle) -> Result<Option<Update>, String> {
-    configured_app_updater(app)?
+async fn available_app_update(
+    app: &AppHandle,
+    network: &UpdateNetwork,
+) -> Result<Option<Update>, String> {
+    use tauri_plugin_updater::Error;
+    configured_app_updater(app, network)?
         .check()
         .await
-        .map_err(update_error_message)
+        .map_err(|error| match error {
+            Error::Reqwest(e) if e.is_timeout() => {
+                "获取签名更新清单超时，请检查网络或系统代理".into()
+            }
+            Error::Reqwest(e) if e.is_decode() => "未能读取完整的签名更新清单，请稍后重试".into(),
+            Error::Reqwest(_) | Error::Network(_) => {
+                "无法获取签名更新清单，请检查网络或系统代理".into()
+            }
+            Error::Serialization(_) | Error::ReleaseNotFound => {
+                "签名更新清单不存在或格式无效".into()
+            }
+            _ => "无法检查当前平台的签名更新，请稍后重试".into(),
+        })
 }
 
 fn current_update_asset_kind() -> Result<UpdateAssetKind, String> {
@@ -257,7 +281,7 @@ async fn fetch_github_release_from(
                     .timeout(Duration::from_secs(15))
                     .send()
                     .await
-                    .map_err(update_error_message)?;
+                    .map_err(|e| update_download::network_error(&e))?;
                 if !response.status().is_success() {
                     return Err(format!("官方发布页返回 HTTP {}", response.status()));
                 }
@@ -282,7 +306,7 @@ async fn fetch_github_release_api(
         .timeout(Duration::from_secs(15))
         .send()
         .await
-        .map_err(update_error_message)?;
+        .map_err(|e| update_download::network_error(&e))?;
     let status = response.status();
     if !status.is_success() {
         let limited = status.as_u16() == 429
@@ -296,7 +320,12 @@ async fn fetch_github_release_api(
             format!("GitHub 版本接口返回 HTTP {status}")
         });
     }
-    let release: GithubRelease = response.json().await.map_err(update_error_message)?;
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|e| update_download::network_error(&e))?;
+    let release: GithubRelease =
+        serde_json::from_slice(&bytes).map_err(|_| "GitHub 版本接口返回的数据格式无效")?;
     if parse_release_version(&release.tag_name).is_none() {
         return Err("GitHub 版本接口返回了无效版本号".into());
     }
@@ -331,6 +360,8 @@ fn release_from_official_page(url: &Url, repository: &Url) -> Result<GithubRelea
         Ok(GithubReleaseAsset {
             name,
             browser_download_url: url.into(),
+            size: None,
+            digest: None,
         })
     })
     .collect::<Result<Vec<_>, String>>()?;
@@ -356,7 +387,7 @@ async fn verify_inferred_update_asset(
         .timeout(Duration::from_secs(15))
         .send()
         .await
-        .map_err(update_error_message)?;
+        .map_err(|e| update_download::network_error(&e))?;
     if !response.status().is_success() {
         return Err(format!(
             "版本 {} 的安装包 {} 暂不可用（HTTP {}），请稍后重试",
@@ -386,31 +417,16 @@ fn validate_github_asset_url(value: &str) -> Result<(), String> {
     Ok(())
 }
 
-async fn download_github_update_asset(
-    client: &reqwest::Client,
-    asset: &GithubReleaseAsset,
-) -> Result<PathBuf, String> {
-    validate_github_asset_url(&asset.browser_download_url)?;
-    let response = client
-        .get(&asset.browser_download_url)
-        .header(reqwest::header::USER_AGENT, UPDATE_USER_AGENT)
-        .timeout(Duration::from_secs(300))
-        .send()
-        .await
-        .map_err(update_error_message)?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(format!("下载更新失败：GitHub 返回 HTTP {}", status));
-    }
-
-    let bytes = response.bytes().await.map_err(update_error_message)?;
-    let update_dir = std::env::temp_dir().join(format!("homenet-update-{}", Uuid::new_v4()));
-    fs::create_dir_all(&update_dir).map_err(|error| format!("创建更新临时目录失败：{}", error))?;
-    let target = update_dir.join(sanitize_update_asset_filename(&asset.name));
+async fn stage_installer(name: &str, bytes: &[u8]) -> Result<(tempfile::TempDir, PathBuf), String> {
+    let dir = tempfile::Builder::new()
+        .prefix("homenet-update-")
+        .tempdir()
+        .map_err(|e| format!("创建更新临时目录失败：{e}"))?;
+    let target = dir.path().join(sanitize_update_asset_filename(name));
     tokio::fs::write(&target, bytes)
         .await
-        .map_err(|error| format!("写入更新包失败：{}", error))?;
-    Ok(target)
+        .map_err(|e| format!("写入更新包失败：{e}"))?;
+    Ok((dir, target))
 }
 
 fn sanitize_update_asset_filename(name: &str) -> String {
@@ -1974,9 +1990,10 @@ pub async fn set_auto_update_check(
 
 #[tauri::command]
 pub async fn check_app_update(app: AppHandle) -> Result<AppUpdateResult, String> {
+    let network = UpdateNetwork::detect().await;
     let current_version = env!("CARGO_PKG_VERSION").to_string();
     if embedded_updater_public_key().is_some() {
-        return match available_app_update(&app).await? {
+        return match available_app_update(&app, &network).await? {
             Some(update) => {
                 let latest_version = update.version.clone();
                 let notes = update.body.unwrap_or_default();
@@ -2006,7 +2023,7 @@ pub async fn check_app_update(app: AppHandle) -> Result<AppUpdateResult, String>
     }
 
     let asset_kind = current_update_asset_kind()?;
-    let client = reqwest::Client::new();
+    let client = network.client()?;
     let release = fetch_latest_github_release(&client).await?;
     let latest_version = release.tag_name.trim().to_string();
     if parse_release_version(&latest_version).is_none() {
@@ -2053,13 +2070,54 @@ pub async fn check_app_update(app: AppHandle) -> Result<AppUpdateResult, String>
 pub async fn install_app_update(
     app: AppHandle,
     expected_version: String,
+    on_progress: Channel<UpdateProgress>,
 ) -> Result<AppUpdateResult, String> {
-    if embedded_updater_public_key().is_none() {
-        return install_unsigned_app_update(app, expected_version).await;
+    static INSTALL: TokioMutex<()> = TokioMutex::const_new(());
+    let _guard = INSTALL.try_lock().map_err(|_| "已有更新正在下载或安装")?;
+    let send = |event| {
+        let _ = on_progress.send(event);
+    };
+    let mut progress = Progress::new(&send);
+    progress.phase("checking", "正在核对更新版本");
+    let network = UpdateNetwork::detect().await;
+    let cache = app
+        .path()
+        .app_cache_dir()
+        .map_err(|_| "无法定位更新缓存目录")?
+        .join("updates");
+    let result = if let Some(public_key) = embedded_updater_public_key() {
+        install_signed_app_update(
+            app,
+            expected_version,
+            &network,
+            &cache,
+            public_key,
+            &mut progress,
+        )
+        .await
+    } else {
+        install_unsigned_app_update(app, expected_version, &network, &cache, &mut progress).await
+    };
+    if let Err(error) = &result {
+        add_log(
+            "error",
+            "更新",
+            &format!("更新失败（已接收 {} 字节）：{error}", progress.downloaded),
+        );
     }
+    result
+}
 
+async fn install_signed_app_update(
+    app: AppHandle,
+    expected_version: String,
+    network: &UpdateNetwork,
+    cache: &Path,
+    public_key: &str,
+    progress: &mut Progress<'_>,
+) -> Result<AppUpdateResult, String> {
     let current_version = env!("CARGO_PKG_VERSION").to_string();
-    let update = available_app_update(&app)
+    let update = available_app_update(&app, network)
         .await?
         .ok_or_else(|| "当前没有可安装的新版本，请重新检查更新".to_string())?;
     let latest_version = update.version.clone();
@@ -2082,18 +2140,28 @@ pub async fn install_app_update(
         ),
     );
 
-    let bytes = update
-        .download(|_, _| {}, || {})
-        .await
-        .map_err(update_error_message)?;
-
+    let bytes = update_download::download(
+        &network.client()?,
+        update.download_url.as_str(),
+        None,
+        Verification::Signed {
+            public_key,
+            signature: &update.signature,
+        },
+        cache,
+        progress,
+    )
+    .await?;
+    progress.phase("installing", "签名验证通过，正在安装");
     add_log(
         "info",
         "更新",
         &format!("版本 {} 的更新签名验证通过，开始安装", latest_version),
     );
 
-    update.install(&bytes).map_err(update_error_message)?;
+    update
+        .install(&bytes)
+        .map_err(|_| "签名验证已通过，但无法安装更新，请检查应用目录权限和磁盘空间")?;
 
     #[cfg(target_os = "macos")]
     {
@@ -2111,10 +2179,13 @@ pub async fn install_app_update(
 async fn install_unsigned_app_update(
     app: AppHandle,
     expected_version: String,
+    network: &UpdateNetwork,
+    cache: &Path,
+    progress: &mut Progress<'_>,
 ) -> Result<AppUpdateResult, String> {
     let current_version = env!("CARGO_PKG_VERSION").to_string();
     let asset_kind = current_update_asset_kind()?;
-    let client = reqwest::Client::new();
+    let client = network.client()?;
     let release = fetch_latest_github_release(&client).await?;
     let latest_version = release.tag_name.trim().to_string();
     if !is_release_version_newer(&current_version, &latest_version) {
@@ -2144,8 +2215,23 @@ async fn install_unsigned_app_update(
             latest_version, asset.name
         ),
     );
-    let package_path = download_github_update_asset(&client, asset).await?;
+    let bytes = update_download::download(
+        &client,
+        &asset.browser_download_url,
+        asset.size,
+        Verification::Release {
+            kind: asset_kind,
+            digest: asset.digest.as_deref(),
+        },
+        cache,
+        progress,
+    )
+    .await?;
+    let (dir, package_path) = stage_installer(&asset.name, &bytes).await?;
+    progress.phase("installing", "更新包校验通过，正在启动安装程序");
     start_unsigned_update_installer(asset_kind, &package_path)?;
+    // The external installer consumes its files after this process exits.
+    let _ = dir.keep();
     add_log(
         "info",
         "更新",
@@ -2703,10 +2789,14 @@ mod tests {
             assets: vec![
                 GithubReleaseAsset {
                     name: "HomeNet_v0.1.5_macos-arm64-app.zip".to_string(),
+                    size: None,
+                    digest: None,
                     browser_download_url: "https://example.com/HomeNet.app.zip".to_string(),
                 },
                 GithubReleaseAsset {
                     name: "HomeNet_v0.1.5_windows-x64-setup.exe".to_string(),
+                    size: None,
+                    digest: None,
                     browser_download_url: "https://example.com/HomeNet.setup.exe".to_string(),
                 },
             ],

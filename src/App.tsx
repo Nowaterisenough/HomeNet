@@ -1,3 +1,5 @@
+import { Channel } from "@tauri-apps/api/core";
+import type { UpdateProgress } from "./utils/updateProgress";
 import { pollWhileVisible } from "./lib/visiblePolling";
 import { MouseEvent, useEffect, useRef, useState } from "react";
 import DeviceDdnsPanel from "./components/DeviceDdnsPanel";
@@ -225,6 +227,8 @@ export default function App() {
 
     updateBusyRef.current = true;
     setUpdateInstalling(true);
+    let listening = true;
+    let stage = "检查更新失败";
     setUpdateStatusType("normal");
     setUpdateStatusMessage(
       update.verification === "signed"
@@ -232,10 +236,23 @@ export default function App() {
         : `正在从 GitHub 下载 ${update.latest_version}`,
     );
     try {
+      const onProgress = new Channel<UpdateProgress>((event) => {
+        if (!listening) return;
+        stage = {
+          checking: "检查更新失败",
+          downloading: "下载更新失败",
+          retrying: "下载更新失败",
+          verifying: "校验更新失败",
+          installing: "安装更新失败",
+        }[event.phase];
+        setUpdateStatusMessage(event.message ||
+          `正在下载 ${update.latest_version}${event.retry ? "（重试中）" : ""}`);
+      });
       const result = await invokeCommand<AppUpdateResult>(
         "install_app_update",
         {
           expectedVersion: update.latest_version,
+          onProgress,
         },
       );
       setAvailableUpdate(null);
@@ -245,9 +262,11 @@ export default function App() {
     } catch (error) {
       // The release may have changed or been withdrawn since confirmation.
       setAvailableUpdate(null);
-      setUpdateStatusMessage(operationError("安装更新失败", error));
+      setUpdateStatusMessage(operationError(stage, error));
+      notifyLogsChanged();
       setUpdateStatusType("error");
     } finally {
+      listening = false;
       setUpdateInstalling(false);
       updateBusyRef.current = false;
     }
