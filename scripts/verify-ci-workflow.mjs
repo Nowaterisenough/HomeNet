@@ -57,6 +57,7 @@ const requiredSnippets = [
   "TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}",
   "TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}",
   "scripts/rule-actions.test.mjs",
+  "scripts/service-health.test.mjs",
   "cargo test --locked --manifest-path src-tauri/Cargo.toml --lib",
   "Build Tauri app for release",
   "TAURI_CONFIG_ARGS:",

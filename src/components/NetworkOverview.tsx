@@ -171,9 +171,7 @@ export default function NetworkOverview({
   return (
     <>
       <PageHeading
-        eyebrow="WORKSPACE / OVERVIEW"
         title="网络总览"
-        description="连接、设备与服务，一目了然。"
         actions={
           <button
             className="btn btn-secondary"

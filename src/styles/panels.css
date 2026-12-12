@@ -140,72 +140,137 @@
   text-align: center;
   font-size: 12px;
 }
-.table-wrap {
-  overflow-x: auto;
+/* Rule and log actions stay visible while their rows scroll. */
+.rules-panel, .log-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 170px;
+}
+.rules-toolbar, .log-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  gap: 12px;
+  min-height: 34px;
+  font-size: 12px;
+}
+.rules-toolbar .filter-tabs {
+  margin: 0;
+}
+.rules-toolbar .filter-tabs button {
+  padding: 5px 10px;
+}
+.rules-toolbar .filter-tabs small.tone-error {
+  color: var(--color-error);
+}
+.rules-toolbar .text-button { font-size: 12px; }
+.rules-toolbar > .toolbar { margin-left: auto; gap: 15px; }
+.rules-toolbar .search-box, .log-controls .search-box {
+  width: clamp(210px, 26%, 320px);
+  padding: 6px 10px;
+  margin: 0 0 0 auto;
+}
+.log-controls .search-box { flex: 1; min-width: 160px; }
+.table-wrap, .log-table {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
   scrollbar-width: thin;
+  scroll-padding-top: 42px;
+}
+.rules-page .status-message, .logs-page .status-message, .device-ddns-stack .status-message {
+  margin-bottom: 0;
 }
 table {
   width: 100%;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   text-align: left;
 }
-.rules-table,
-.proxy-table {
-  min-width: 720px;
-}
-th {
-  padding: 12px 16px;
+.rules-table, .proxy-table { min-width: 720px; }
+th, .log-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   background: var(--color-soft);
   color: var(--color-text-muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 400;
-  border-block: 1px solid var(--color-border);
+  border-bottom: 1px solid var(--color-border);
   white-space: nowrap;
 }
+th { padding: 10px 14px; }
 td {
-  padding: 17px 16px;
+  padding: 8px 14px;
+  height: 51px;
   vertical-align: middle;
   font-size: 12px;
   border-bottom: 1px solid var(--color-border);
   overflow-wrap: anywhere;
 }
-tbody tr:last-child td {
-  border-bottom: 0;
-}
+tbody tr:last-child td { border-bottom: 0; }
 td strong {
   display: block;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
 }
 td small {
   display: block;
-  margin-top: 5px;
+  margin-top: 3px;
   color: var(--color-text-muted);
   font-size: 11px;
 }
-.selection-cell {
-  width: 54px;
+.rule-name { max-width: 230px; }
+.rule-name strong, .rule-name small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
+.selection-cell { width: 44px; }
 .route-cell {
-  min-width: 180px;
-  max-width: 290px;
-  font-size: 11px;
+  min-width: 177px;
+  max-width: 320px;
+  font-size: 13px;
 }
+.route-cell .mono { overflow-wrap: anywhere; }
 .route-arrow {
   margin-right: 8px;
   color: var(--color-primary-text);
 }
+.route-cell .route-arrow { margin: 0 7px; color: var(--color-text-muted); }
+.proxy-table .expiry { white-space: nowrap; }
+.proxy-table td:has(.expiry) { min-width: 91px; }
+.rules-panel .state-label { font-size: 12px; }
 .row-check {
   width: 15px;
   height: 15px;
   accent-color: var(--color-primary);
   cursor: pointer;
 }
-.selected td {
-  background: var(--color-primary-soft);
+.needs-fix td { background: color-mix(in srgb, var(--color-error) 5%, transparent); }
+.selected td, .rule-focus td { background: var(--color-primary-soft); }
+.rule-focus td:first-child { box-shadow: inset 3px 0 var(--color-primary); }
+.row-actions { flex-wrap: nowrap; gap: 4px; }
+.row-actions .icon-action, .log-row .icon-action {
+  background: transparent;
+  border-color: transparent;
+  width: 30px;
+  height: 30px;
+  color: var(--color-text-secondary);
 }
-.row-actions {
-  flex-wrap: nowrap;
+.row-actions .danger-text:hover:not(:disabled) {
+  color: var(--color-error);
+  border-color: var(--color-error);
+  background: var(--color-error-soft);
+}
+@media (max-width: 970px) {
+  .proxy-table th, .proxy-table td { padding-inline: 9px; }
+  .proxy-table .rule-name { max-width: 175px; }
+  .proxy-table .route-cell { min-width: 158px; max-width: 172px; }
+  .proxy-table .route-arrow { margin: 0 4px 0 0; }
+  .proxy-table .route-cell .mono:first-child { display: block; }
 }
 .filter-tabs,
 .webdav-tabs,
@@ -256,7 +321,8 @@ td small {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 15px 18px;
+  flex-shrink: 0;
+  padding: 9px 14px;
   border-top: 1px solid var(--color-border);
   color: var(--color-text-muted);
   font-size: 11px;
@@ -300,7 +366,7 @@ td small {
   transition: transform 0.15s;
 }
 .toggle-switch input:checked + .toggle-slider {
-  background: var(--color-text-primary);
+  background: var(--color-primary);
 }
 .toggle-switch input:checked + .toggle-slider::before {
   transform: translateX(12px);
@@ -1010,7 +1076,7 @@ input:disabled {
   transition: transform 0.15s;
 }
 .setting-toggle input:checked {
-  background: var(--color-text-primary);
+  background: var(--color-primary);
 }
 .setting-toggle input:checked::before {
   transform: translateX(12px);
@@ -1536,3 +1602,44 @@ input:disabled {
     inset: -12px -6px;
   }
 }
+
+.proxy-advanced {
+  padding-block: 12px;
+  border-block: 1px solid var(--color-border);
+}
+.proxy-advanced summary {
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+}
+.proxy-advanced[open] summary { margin-bottom: 12px; }
+.proxy-editor-grid { row-gap: 12px; }
+.proxy-editor-grid .field-label { margin-top: 0; }
+.confirm-action {
+  width: min(400px, calc(100% - 32px));
+  margin: auto;
+  padding: 22px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-card-bg);
+  color: var(--color-text-primary);
+  box-shadow: var(--shadow-soft);
+}
+.confirm-action::backdrop {
+  background: #0006;
+  backdrop-filter: blur(3px);
+}
+.confirm-action h2 { font-size: 16px; font-weight: 600; }
+.confirm-action p {
+  color: var(--color-text-secondary);
+  margin: 10px 0 22px;
+  overflow-wrap: anywhere;
+}
+.confirm-action .toolbar { justify-content: flex-end; }
+.btn-danger {
+  background: var(--color-error);
+  border-color: var(--color-error);
+  color: light-dark(white, #301316);
+}
+.btn-danger:hover { filter: brightness(1.1); }

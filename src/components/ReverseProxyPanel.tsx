@@ -1,22 +1,14 @@
 import { ruleActionResult, type RuleAction } from "../utils/ruleActions";
-import { useEffect, useMemo, useState } from "react";
-import {
-  CirclePlus,
-  Info,
-  Pause,
-  Pencil,
-  Play,
-  RefreshCw,
-  Trash2,
-} from "lucide-react";
+import { useEffect, useState } from "react";
+import RuleList from "./RuleList";
 import EditorDrawer from "./EditorDrawer";
-import PageHeading from "./PageHeading";
-import { formatEndpoint, statusTone } from "../utils/presentation";
 import { invokeCommand } from "../lib/tauri";
 import type { DdnsConfig, ReverseProxyRule } from "../types";
 
-interface ReverseProxyForm
-  extends Omit<ReverseProxyRule, "listen_port" | "backend_port"> {
+interface ReverseProxyForm extends Omit<
+  ReverseProxyRule,
+  "listen_port" | "backend_port"
+> {
   listen_port: string;
   backend_port: string;
 }
@@ -110,9 +102,12 @@ function parsePort(value: string): number | null {
   return port;
 }
 
-export default function ReverseProxyPanel() {
+export default function ReverseProxyPanel({
+  initialRuleId,
+}: {
+  initialRuleId?: string;
+}) {
   const [rules, setRulesState] = useState<ReverseProxyRule[]>([]);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [editor, setEditor] = useState<ReverseProxyForm>(createEmptyRule);
   const [ddnsHost, setDdnsHost] = useState("");
   const [ddnsBaseDomain, setDdnsBaseDomain] = useState("");
@@ -126,33 +121,10 @@ export default function ReverseProxyPanel() {
   const [mutating, setMutating] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
 
-  const selectedCount = selectedIds.size;
-  const selectedRule = useMemo(
-    () => rules.find((rule) => selectedIds.has(rule.id)),
-    [rules, selectedIds],
-  );
-  const editorTitle = useMemo(() => {
-    if (!editor.id) return "新增反向代理";
-    const index = rules.findIndex((rule) => rule.id === editor.id);
-    return `编辑反向代理（第 ${index >= 0 ? index + 1 : 1} 行）`;
-  }, [editor.id, rules]);
+  const editorTitle = editor.id ? "编辑反向代理" : "新增反向代理";
   const ddnsHostHint = ddnsHost
     ? `默认使用本机 DDNS：${ddnsHost}；仅在其它 Host/CNAME 也指向本机时手动覆盖。`
     : "未读取到本机 DDNS 域名，请先配置 DDNS 或手动填写完整 Host。";
-
-  function setRules(nextRules: ReverseProxyRule[]) {
-    const normalized = nextRules.map(normalizeRule);
-    const previousSelected = Array.from(selectedIds).find((id) =>
-      normalized.some((rule) => rule.id === id),
-    );
-    const selected = normalized.find((rule) => rule.id === previousSelected);
-
-    setRulesState(normalized);
-    setSelectedIds(selected ? new Set([selected.id]) : new Set());
-    setEditor(
-      selected ? toForm(selected) : createEmptyRule(ddnsHost, ddnsBaseDomain),
-    );
-  }
 
   async function loadRules() {
     setLoading(true);
@@ -160,11 +132,10 @@ export default function ReverseProxyPanel() {
       const data = await invokeCommand<ReverseProxyRule[]>(
         "list_reverse_proxy_rules",
       );
-      setRules(data);
+      setRulesState(data.map(normalizeRule));
       setStatusMessage("");
     } catch (error) {
       setRulesState([]);
-      setSelectedIds(new Set());
       setEditor(createEmptyRule(ddnsHost, ddnsBaseDomain));
       setStatusMessage(`读取反向代理规则失败：${String(error)}`);
       setMessageType("error");
@@ -258,7 +229,6 @@ export default function ReverseProxyPanel() {
     if (index >= 0) next[index] = saved;
     else next.push(saved);
     setRulesState(next);
-    setSelectedIds(new Set([saved.id]));
     setEditor(toForm(saved));
   }
 
@@ -274,7 +244,11 @@ export default function ReverseProxyPanel() {
       );
       applySavedRule(saved);
       const issue = saved.enabled && saved.status !== "正常";
-      setStatusMessage(issue ? `规则已保存，${saved.status || "等待启动"}` : "反向代理规则已保存");
+      setStatusMessage(
+        issue
+          ? `规则已保存，${saved.status || "等待启动"}`
+          : "反向代理规则已保存",
+      );
       setMessageType(issue ? "error" : "success");
       setEditorOpen(false);
       notifyDataChanged();
@@ -310,8 +284,13 @@ export default function ReverseProxyPanel() {
         },
       );
       applySavedRule(issued);
-      setStatusMessage("自动证书已申请或续期");
-      setMessageType("success");
+      const issue = issued.enabled && issued.status !== "正常";
+      setStatusMessage(
+        issue
+          ? `证书已签发，监听状态为${issued.status}`
+          : "自动证书已申请或续期",
+      );
+      setMessageType(issue ? "error" : "success");
       notifyDataChanged();
     } catch (error) {
       setStatusMessage(`自动证书申请失败：${String(error)}`);
@@ -323,41 +302,28 @@ export default function ReverseProxyPanel() {
   }
 
   function startEdit(rule?: ReverseProxyRule) {
+    setStatusMessage("");
     setEditor(rule ? toForm(rule) : createEmptyRule(ddnsHost, ddnsBaseDomain));
-    setSelectedIds(rule?.id ? new Set([rule.id]) : new Set());
     setEditorOpen(true);
   }
 
   function cancelEdit() {
     setEditorOpen(false);
-    setEditor(
-      selectedRule
-        ? toForm(selectedRule)
-        : createEmptyRule(ddnsHost, ddnsBaseDomain),
-    );
+    setStatusMessage("");
   }
 
-  function toggleSelectRule(rule: ReverseProxyRule, checked: boolean) {
-    const next = new Set(selectedIds);
-    if (checked) {
-      next.add(rule.id);
-      setEditor(toForm(rule));
-    } else {
-      next.delete(rule.id);
-    }
-    setSelectedIds(next);
-  }
-
-  async function mutateRules(action: RuleAction, ids = Array.from(selectedIds ?? [])) {
+  async function mutateRules(action: RuleAction, ids: string[]) {
     if (!ids.length || mutating) return;
     setMutating(true);
     try {
-      const updated = await invokeCommand<ReverseProxyRule[]>("mutate_reverse_proxy_rules", {
-        ruleIds: ids,
-        action,
-      });
-      if (action === "delete") setRules(updated);
-      else setRulesState(updated.map(normalizeRule));
+      const updated = await invokeCommand<ReverseProxyRule[]>(
+        "mutate_reverse_proxy_rules",
+        {
+          ruleIds: ids,
+          action,
+        },
+      );
+      setRulesState(updated.map(normalizeRule));
       const result = ruleActionResult(updated, ids, action);
       setStatusMessage(result.message);
       setMessageType(result.type);
@@ -386,198 +352,18 @@ export default function ReverseProxyPanel() {
 
   return (
     <>
-      <PageHeading
-        eyebrow="SERVICES / REVERSE PROXY"
-        title="反向代理"
-        description="统一域名入口，让服务安全连接。"
-        actions={
-          <>
-            <button
-              className="btn btn-secondary"
-              disabled={loading || mutating}
-              onClick={loadRules}
-            >
-              <RefreshCw size={14} className={loading ? "spinning" : ""} />
-              刷新
-            </button>
-            <button
-              className="btn btn-primary"
-              disabled={mutating}
-              onClick={() => startEdit()}
-            >
-              <CirclePlus size={15} />
-              新增代理
-            </button>
-          </>
-        }
+      <RuleList
+        proxy
+        initialRuleId={initialRuleId}
+        rules={rules}
+        loading={loading}
+        busy={mutating}
+        onRefresh={loadRules}
+        onEdit={startEdit}
+        onMutate={mutateRules}
+        message={editorOpen ? "" : statusMessage}
+        messageType={messageType}
       />
-      <section className="panel reverse-panel">
-        <header className="panel-header">
-          <h2>
-            {selectedCount ? `已选择 ${selectedCount} 条代理` : "域名入口"}
-          </h2>
-          <div className="toolbar">
-            <button
-              className="btn btn-secondary"
-              disabled={!selectedCount || loading || mutating}
-              onClick={() => mutateRules("enable")}
-            >
-              <Play size={13} />
-              启用
-            </button>
-            <button
-              className="btn btn-secondary"
-              disabled={!selectedCount || loading || mutating}
-              onClick={() => mutateRules("disable")}
-            >
-              <Pause size={13} />
-              停用
-            </button>
-            <button
-              className="btn btn-secondary"
-              disabled={!selectedCount || loading || mutating}
-              onClick={() => mutateRules("delete")}
-            >
-              <Trash2 size={13} />
-              删除
-            </button>
-          </div>
-        </header>
-        {statusMessage && !editorOpen ? (
-          <p className={`status-message msg-${messageType}`} role="status">
-            {statusMessage}
-          </p>
-        ) : null}
-        <div className="table-wrap">
-          <table className="proxy-table">
-            <thead>
-              <tr>
-                <th className="selection-cell">选择</th>
-                <th>域名 / 服务</th>
-                <th>连接路径</th>
-                <th>TLS / 证书</th>
-                <th>状态</th>
-                <th>启用</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {!rules.length ? (
-                <tr>
-                  <td className="empty-cell" colSpan={7}>
-                    {loading ? "正在读取反向代理规则" : "暂无反向代理规则"}
-                  </td>
-                </tr>
-              ) : (
-                rules.map((rule) => (
-                  <tr
-                    key={rule.id}
-                    className={
-                      selectedIds.has(rule.id) ? "selected" : undefined
-                    }
-                  >
-                    <td>
-                      <input
-                        className="row-check"
-                        type="checkbox"
-                        aria-label={`选择 ${rule.domain}`}
-                        checked={selectedIds.has(rule.id)}
-                        disabled={mutating}
-                        onChange={(event) =>
-                          toggleSelectRule(rule, event.target.checked)
-                        }
-                      />
-                    </td>
-                    <td>
-                      <strong>{rule.domain}</strong>
-                      <small>
-                        {rule.protocol}
-                        {rule.remark ? ` · ${rule.remark}` : ""}
-                      </small>
-                    </td>
-                    <td className="route-cell">
-                      <span className="mono">
-                        {formatEndpoint(rule.listen_addr, rule.listen_port)}
-                      </span>
-                      <small className="mono">
-                        <span className="route-arrow">↳</span>
-                        {formatEndpoint(rule.backend_ip, rule.backend_port)}
-                      </small>
-                    </td>
-                    <td>
-                      <span className="badge badge-neutral">
-                        {(
-                          {
-                            auto: "自动证书",
-                            manual: "手动证书",
-                            passthrough: "HTTPS 透传",
-                            off: "未启用 TLS",
-                          } as Record<string, string>
-                        )[rule.tls] || rule.tls}
-                      </span>
-                      <small>
-                        {rule.certificate_expires_at
-                          ? `到期 ${rule.certificate_expires_at.split("T")[0]}`
-                          : rule.certificate || "--"}
-                      </small>
-                    </td>
-                    <td>
-                      <span
-                        className={`state-label tone-${rule.enabled ? statusTone(rule.status) : "neutral"}`}
-                      >
-                        <span className="status-dot" />
-                        {rule.enabled ? rule.status || "已启用" : "已停用"}
-                      </span>
-                    </td>
-                    <td>
-                      <label className="toggle-switch">
-                        <input
-                          type="checkbox"
-                          aria-label={`启用 ${rule.domain}`}
-                          checked={rule.enabled}
-                          disabled={mutating}
-                          onChange={(event) =>
-                            mutateRules(event.target.checked ? "enable" : "disable", [rule.id])
-                          }
-                        />
-                        <span className="toggle-slider" />
-                      </label>
-                    </td>
-                    <td>
-                      <div className="row-actions">
-                        <button
-                          className="icon-action"
-                          aria-label={`编辑 ${rule.domain}`}
-                          disabled={mutating}
-                          onClick={() => startEdit(rule)}
-                        >
-                          <Pencil size={15} />
-                        </button>
-                        <button
-                          className="icon-action danger-text"
-                          aria-label={`删除 ${rule.domain}`}
-                          disabled={mutating}
-                          onClick={() => mutateRules("delete", [rule.id])}
-                        >
-                          <Trash2 size={15} />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-        <footer className="list-footer">
-          <span>共 {rules.length} 条代理</span>
-          <span>{rules.filter((rule) => rule.enabled).length} 条已启用</span>
-        </footer>
-      </section>
-      <p className="form-note">
-        <Info size={16} />
-        HTTP 按 Host 转发；HTTPS 支持 SNI 透传与自动 / 手动证书。
-      </p>
       {editorOpen ? (
         <EditorDrawer
           title={editorTitle}
@@ -741,21 +527,6 @@ export default function ReverseProxyPanel() {
                   </small>
                 </div>
               </label>
-              <label className="field-label">
-                <span>证书配置</span>
-                <div className="field-control">
-                  <input
-                    value={editor.certificate}
-                    placeholder="可留空"
-                    onChange={(event) =>
-                      updateEditor("certificate", event.target.value)
-                    }
-                  />
-                  <small className="field-hint">
-                    HTTPS 透传可留空；终止 TLS 时填写证书说明或路径。
-                  </small>
-                </div>
-              </label>
               {editor.tls === "auto" ? (
                 <>
                   <label className="field-label">
@@ -785,22 +556,6 @@ export default function ReverseProxyPanel() {
                       />
                       <small className="field-hint">
                         填写 DNS 验证所在主域名。
-                      </small>
-                    </div>
-                  </label>
-                  <label className="field-label">
-                    <span>DNS 服务商</span>
-                    <div className="field-control">
-                      <select
-                        value={editor.acme_dns_provider}
-                        onChange={(event) =>
-                          updateEditor("acme_dns_provider", event.target.value)
-                        }
-                      >
-                        <option value="aliyun">阿里云</option>
-                      </select>
-                      <small className="field-hint">
-                        当前支持阿里云 DNS 验证。
                       </small>
                     </div>
                   </label>
@@ -837,28 +592,14 @@ export default function ReverseProxyPanel() {
                     </div>
                   </label>
                   <label className="field-label">
-                    <span>到期时间</span>
+                    <span>预计到期时间</span>
                     <div className="field-control">
                       <input
                         value={editor.certificate_expires_at || "未申请"}
                         readOnly
                       />
                       <small className="field-hint">
-                        最近一次证书签发后的到期时间。
-                      </small>
-                    </div>
-                  </label>
-                  <label className="field-label wide-field">
-                    <span>ACME 地址</span>
-                    <div className="field-control">
-                      <input
-                        value={editor.acme_directory_url}
-                        onChange={(event) =>
-                          updateEditor("acme_directory_url", event.target.value)
-                        }
-                      />
-                      <small className="field-hint">
-                        默认使用 Let's Encrypt 正式环境。
+                        按最近一次签发日期估算。
                       </small>
                     </div>
                   </label>
@@ -909,6 +650,66 @@ export default function ReverseProxyPanel() {
                   </label>
                 </>
               ) : null}
+              <details className="proxy-advanced wide-field">
+                <summary>高级设置</summary>
+                <div className="proxy-editor-grid">
+                  <label className="field-label wide-field">
+                    <span>证书配置</span>
+                    <div className="field-control">
+                      <input
+                        value={editor.certificate}
+                        placeholder="可留空"
+                        onChange={(event) =>
+                          updateEditor("certificate", event.target.value)
+                        }
+                      />
+                      <small className="field-hint">
+                        HTTPS 透传可留空；终止 TLS 时填写证书说明或路径。
+                      </small>
+                    </div>
+                  </label>
+                  {editor.tls === "auto" && (
+                    <>
+                      <label className="field-label">
+                        <span>DNS 服务商</span>
+                        <div className="field-control">
+                          <select
+                            value={editor.acme_dns_provider}
+                            onChange={(event) =>
+                              updateEditor(
+                                "acme_dns_provider",
+                                event.target.value,
+                              )
+                            }
+                          >
+                            <option value="aliyun">阿里云</option>
+                          </select>
+                          <small className="field-hint">
+                            当前支持阿里云 DNS 验证。
+                          </small>
+                        </div>
+                      </label>
+                      <label className="field-label wide-field">
+                        <span>ACME 地址</span>
+                        <div className="field-control">
+                          <input
+                            value={editor.acme_directory_url}
+                            onChange={(event) =>
+                              updateEditor(
+                                "acme_directory_url",
+                                event.target.value,
+                              )
+                            }
+                          />
+                          <small className="field-hint">
+                            默认使用 Let's Encrypt 正式环境。
+                          </small>
+                        </div>
+                      </label>
+                    </>
+                  )}
+                </div>
+              </details>
             </div>
             <div className="proxy-editor-footer">
               <label className="field-label proxy-remark">

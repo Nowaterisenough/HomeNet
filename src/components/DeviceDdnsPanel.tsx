@@ -603,9 +603,7 @@ export default function DeviceDdnsPanel({
   return (
     <div className={`device-ddns-stack ${className}`.trim()}>
       <PageHeading
-        eyebrow="WORKSPACE / DEVICES"
         title="设备与 DDNS"
-        description="为每一台设备，找到回家的地址。"
         actions={
           <>
             <button

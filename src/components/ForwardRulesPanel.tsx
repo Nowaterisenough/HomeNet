@@ -1,23 +1,17 @@
 import { ruleActionResult, type RuleAction } from "../utils/ruleActions";
 import { useEffect, useState } from "react";
-import {
-  Plus,
-  Info,
-  Pause,
-  Pencil,
-  Play,
-  RefreshCw,
-  Trash2,
-} from "lucide-react";
+import RuleList from "./RuleList";
+import { Info } from "lucide-react";
 import EditorDrawer from "./EditorDrawer";
 import FieldSelect from "./FieldSelect";
-import PageHeading from "./PageHeading";
-import { formatEndpoint, statusTone } from "../utils/presentation";
+import { formatEndpoint } from "../utils/presentation";
 import { invokeCommand } from "../lib/tauri";
 import type { ForwardRule } from "../types";
 
-interface ForwardRuleForm
-  extends Omit<ForwardRule, "listen_port" | "target_port"> {
+interface ForwardRuleForm extends Omit<
+  ForwardRule,
+  "listen_port" | "target_port"
+> {
   listen_port: string;
   target_port: string;
 }
@@ -74,9 +68,12 @@ function parsePort(value: string): number | null {
   return port;
 }
 
-export default function ForwardRulesPanel() {
+export default function ForwardRulesPanel({
+  initialRuleId,
+}: {
+  initialRuleId?: string;
+}) {
   const [rules, setRulesState] = useState<ForwardRule[]>([]);
-  const [selectedIds, setSelectedIds] = useState<Set<string> | null>(null);
   const [editorForm, setEditorForm] =
     useState<ForwardRuleForm>(createEmptyRule);
   const [statusMessage, setStatusMessage] = useState("");
@@ -87,13 +84,7 @@ export default function ForwardRulesPanel() {
   const [saving, setSaving] = useState(false);
   const [mutating, setMutating] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
-  const [filter, setFilter] = useState<"all" | "enabled" | "disabled">("all");
-
-  const selecting = selectedIds !== null;
-  const selectedCount = selectedIds?.size ?? 0;
-
   async function loadRules() {
-    setSelectedIds(null);
     setLoading(true);
     try {
       const data = await invokeCommand<ForwardRule[]>("list_forward_rules");
@@ -162,7 +153,9 @@ export default function ForwardRulesPanel() {
       });
       applySavedRule(saved);
       const issue = saved.enabled && saved.status !== "正常";
-      setStatusMessage(issue ? `规则已保存，${saved.status || "等待启动"}` : "转发规则已保存");
+      setStatusMessage(
+        issue ? `规则已保存，${saved.status || "等待启动"}` : "转发规则已保存",
+      );
       setMessageType(issue ? "error" : "success");
       setEditorOpen(false);
       notifyDataChanged();
@@ -181,26 +174,18 @@ export default function ForwardRulesPanel() {
     setEditorOpen(true);
   }
 
-  function toggleSelectRule(id: string) {
-    setSelectedIds((current) => {
-      if (!current) return null;
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }
-
-  async function mutateRules(action: RuleAction, ids = Array.from(selectedIds ?? [])) {
+  async function mutateRules(action: RuleAction, ids: string[]) {
     if (!ids.length || mutating) return;
     setMutating(true);
     try {
-      const updated = await invokeCommand<ForwardRule[]>("mutate_forward_rules", {
-        ruleIds: ids,
-        action,
-      });
+      const updated = await invokeCommand<ForwardRule[]>(
+        "mutate_forward_rules",
+        {
+          ruleIds: ids,
+          action,
+        },
+      );
       setRulesState(updated.map(normalizeRule));
-      setSelectedIds(null);
       const result = ruleActionResult(updated, ids, action);
       setStatusMessage(result.message);
       setMessageType(result.type);
@@ -226,237 +211,19 @@ export default function ForwardRulesPanel() {
     loadRules();
   }, []);
 
-  const visibleRules = rules.filter(
-    (rule) =>
-      filter === "all" || (filter === "enabled" ? rule.enabled : !rule.enabled),
-  );
   return (
     <>
-      <PageHeading
-        eyebrow="SERVICES / PORT FORWARDING"
-        title="端口转发"
-        description="让外部连接，准确抵达你的本地服务。"
-        actions={
-          <button
-            className="btn btn-secondary"
-            disabled={loading || mutating}
-            onClick={loadRules}
-          >
-            <RefreshCw size={14} className={loading ? "spinning" : ""} />
-            刷新
-          </button>
-        }
+      <RuleList
+        initialRuleId={initialRuleId}
+        rules={rules}
+        loading={loading}
+        busy={mutating}
+        onRefresh={loadRules}
+        onEdit={startEdit}
+        onMutate={mutateRules}
+        message={editorOpen ? "" : statusMessage}
+        messageType={messageType}
       />
-      <div className="filter-tabs" aria-label="转发规则状态筛选">
-        {(
-          [
-            ["all", "全部规则"],
-            ["enabled", "已启用"],
-            ["disabled", "已停用"],
-          ] as const
-        ).map(([value, label]) => (
-          <button
-            type="button"
-            key={value}
-            aria-pressed={filter === value}
-            disabled={loading || mutating}
-            onClick={() => {
-              if (filter !== value) setSelectedIds(null);
-              setFilter(value);
-            }}
-          >
-            {label}
-            <small>
-              {value === "all"
-                ? rules.length
-                : rules.filter((rule) =>
-                    value === "enabled" ? rule.enabled : !rule.enabled,
-                  ).length}
-            </small>
-          </button>
-        ))}
-      </div>
-      <section className="panel rules-panel">
-        <header className="panel-header">
-          <h2>
-            {selectedCount ? `已选择 ${selectedCount} 条规则` : "转发规则"}
-          </h2>
-          <div className="toolbar">
-            {selecting && (
-              <>
-                <button
-                  className="text-button"
-                  disabled={!selectedCount || loading || mutating}
-                  onClick={() => mutateRules("enable")}
-                >
-                  <Play size={13} />
-                  启用
-                </button>
-                <button
-                  className="text-button"
-                  disabled={!selectedCount || loading || mutating}
-                  onClick={() => mutateRules("disable")}
-                >
-                  <Pause size={13} />
-                  停用
-                </button>
-                <button
-                  className="text-button"
-                  disabled={!selectedCount || loading || mutating}
-                  onClick={() => mutateRules("delete")}
-                >
-                  <Trash2 size={13} />
-                  删除
-                </button>
-              </>
-            )}
-            {(selecting || visibleRules.length > 0) && (
-              <button
-                className="text-button"
-                type="button"
-                disabled={loading || mutating}
-                onClick={() => setSelectedIds(selecting ? null : new Set())}
-              >
-                {selecting ? "取消选择" : "选择"}
-              </button>
-            )}
-          </div>
-        </header>
-        {statusMessage && !editorOpen ? (
-          <p className={`status-message msg-${messageType}`} role="status">
-            {statusMessage}
-          </p>
-        ) : null}
-        <div className="table-wrap">
-          <table className="rules-table">
-            <thead>
-              <tr>
-                {selecting && <th className="selection-cell">选择</th>}
-                <th>规则 / 服务</th>
-                <th>连接路径</th>
-                <th>协议</th>
-                <th>状态</th>
-                {!selecting && <th>启用</th>}
-                {!selecting && <th>操作</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {!visibleRules.length ? (
-                <tr>
-                  <td className="empty-cell" colSpan={selecting ? 5 : 6}>
-                    {loading ? "正在读取转发规则" : "暂无匹配的转发规则"}
-                  </td>
-                </tr>
-              ) : (
-                visibleRules.map((rule) => (
-                  <tr
-                    key={rule.id}
-                    className={
-                      selectedIds?.has(rule.id) ? "selected" : undefined
-                    }
-                  >
-                    {selecting && (
-                      <td>
-                        <input
-                          className="row-check"
-                          type="checkbox"
-                          aria-label={`选择 ${rule.remark || rule.listen_port}`}
-                          checked={selectedIds.has(rule.id)}
-                          disabled={mutating}
-                          onChange={() => toggleSelectRule(rule.id)}
-                        />
-                      </td>
-                    )}
-                    <td>
-                      <strong>
-                        {rule.remark || `端口 ${rule.listen_port}`}
-                      </strong>
-                      <small>
-                        {rule.mode === "relay" ? "普通转发" : rule.mode}
-                      </small>
-                    </td>
-                    <td className="route-cell">
-                      <span className="mono">
-                        {formatEndpoint(rule.listen_addr, rule.listen_port)}
-                      </span>
-                      <small className="mono">
-                        <span className="route-arrow">↳</span>
-                        {formatEndpoint(rule.target_ip, rule.target_port)}
-                      </small>
-                    </td>
-                    <td>
-                      <span className="badge badge-neutral">
-                        {rule.protocol}
-                      </span>
-                    </td>
-                    <td>
-                      <span
-                        className={`state-label tone-${rule.enabled ? statusTone(rule.status) : "neutral"}`}
-                      >
-                        <span className="status-dot" />
-                        {rule.enabled ? rule.status || "已启用" : "已停用"}
-                      </span>
-                    </td>
-                    {!selecting && (
-                      <>
-                        <td>
-                          <label className="toggle-switch">
-                            <input
-                              type="checkbox"
-                              aria-label={`启用 ${rule.remark || rule.listen_port}`}
-                              checked={rule.enabled}
-                              disabled={mutating}
-                              onChange={(event) =>
-                                mutateRules(event.target.checked ? "enable" : "disable", [rule.id])
-                              }
-                            />
-                            <span className="toggle-slider" />
-                          </label>
-                        </td>
-                        <td>
-                          <div className="row-actions">
-                            <button
-                              className="icon-action"
-                              aria-label={`编辑 ${rule.remark || rule.listen_port}`}
-                              disabled={mutating}
-                              onClick={() => startEdit(rule)}
-                            >
-                              <Pencil size={15} />
-                            </button>
-                            <button
-                              className="icon-action danger-text"
-                              aria-label={`删除 ${rule.remark || rule.listen_port}`}
-                              disabled={mutating}
-                              onClick={() => mutateRules("delete", [rule.id])}
-                            >
-                              <Trash2 size={15} />
-                            </button>
-                          </div>
-                        </td>
-                      </>
-                    )}
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-        <footer className="list-footer">
-          <button
-            className="text-button"
-            type="button"
-            disabled={loading || mutating || selecting}
-            onClick={() => startEdit()}
-          >
-            <Plus size={14} /> 新增规则
-          </button>
-          <span>共 {visibleRules.length} 条规则</span>
-        </footer>
-      </section>
-      <p className="form-note">
-        <Info size={16} />
-        公网访问还需确保路由器和防火墙允许对应端口。
-      </p>
       {editorOpen ? (
         <EditorDrawer
           title={editorForm.id ? "编辑转发规则" : "新增转发规则"}
@@ -580,7 +347,7 @@ export default function ForwardRulesPanel() {
           </div>
           <p className="form-note">
             <Info size={15} />
-            保存后，已启用的规则会立即开始监听。
+            保存后立即监听。公网访问还需确保路由器和防火墙允许对应端口。
           </p>
         </EditorDrawer>
       ) : null}

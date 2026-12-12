@@ -53,6 +53,8 @@ const checks = [
   ["src/App.tsx", '<Waypoints size={21} aria-hidden="true" />'],
   ["src/components/TrayStatus.tsx", '<Waypoints size={22} />'],
   ["src/components/NetworkOverview.tsx", "<Waypoints />"],
+  ["src/components/RuleList.tsx", "异常"],
+  ["src/components/RuleList.tsx", "ConfirmAction"],
   ["src/components/DeviceDdnsPanel.tsx", "device-status-icons"],
   [
     "src/components/ReverseProxyPanel.tsx",

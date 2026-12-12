@@ -387,18 +387,14 @@ export default function App() {
     ) : page === "webdav" ? (
       <>
         <PageHeading
-          eyebrow="SERVICES / WEBDAV"
           title="文件服务"
-          description="将本地目录，分享给受信任的设备。"
         />
         <WebDavPanel onOpenProxy={() => setPage("proxy")} />
       </>
     ) : page === "logs" ? (
       <>
         <PageHeading
-          eyebrow="SYSTEM / ACTIVITY"
           title="运行日志"
-          description="每一次连接与变化，都有迹可循。"
         />
         <LogPanel />
       </>
