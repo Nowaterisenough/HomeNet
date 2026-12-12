@@ -1,3 +1,4 @@
+import { ruleActionResult, type RuleAction } from "../utils/ruleActions";
 import { useEffect, useMemo, useState } from "react";
 import {
   CirclePlus,
@@ -48,7 +49,7 @@ function normalizeRule(rule: ReverseProxyRule): ReverseProxyRule {
     certificate_expires_at: rule.certificate_expires_at || "",
     certificate_last_issued_at: rule.certificate_last_issued_at || "",
     certificate_last_error: rule.certificate_last_error || "",
-    status: rule.status || (rule.enabled ? "正常" : "已禁用"),
+    status: rule.status || (rule.enabled ? "等待启动" : "已禁用"),
   };
 }
 
@@ -272,8 +273,9 @@ export default function ReverseProxyPanel() {
         { rule: payload },
       );
       applySavedRule(saved);
-      setStatusMessage("反向代理规则已保存");
-      setMessageType("success");
+      const issue = saved.enabled && saved.status !== "正常";
+      setStatusMessage(issue ? `规则已保存，${saved.status || "等待启动"}` : "反向代理规则已保存");
+      setMessageType(issue ? "error" : "success");
       setEditorOpen(false);
       notifyDataChanged();
     } catch (error) {
@@ -346,100 +348,23 @@ export default function ReverseProxyPanel() {
     setSelectedIds(next);
   }
 
-  async function deleteRule(id: string) {
+  async function mutateRules(action: RuleAction, ids = Array.from(selectedIds ?? [])) {
+    if (!ids.length || mutating) return;
     setMutating(true);
     try {
-      await invokeCommand("delete_reverse_proxy_rule", { ruleId: id });
-      setRules(rules.filter((rule) => rule.id !== id));
-      setStatusMessage("反向代理规则已删除");
-      setMessageType("success");
-      notifyDataChanged();
-    } catch (error) {
-      setStatusMessage(`删除反向代理规则失败：${String(error)}`);
-      setMessageType("error");
-    } finally {
-      setMutating(false);
-      window.setTimeout(() => setStatusMessage(""), 4200);
-    }
-  }
-
-  async function setRuleEnabled(rule: ReverseProxyRule, enabled: boolean) {
-    const previous = rule.enabled;
-    setRulesState((current) =>
-      current.map((item) =>
-        item.id === rule.id ? { ...item, enabled } : item,
-      ),
-    );
-    setMutating(true);
-    try {
-      await invokeCommand("enable_reverse_proxy_rule", {
-        ruleId: rule.id,
-        enabled,
+      const updated = await invokeCommand<ReverseProxyRule[]>("mutate_reverse_proxy_rules", {
+        ruleIds: ids,
+        action,
       });
-      setRulesState((current) =>
-        current.map((item) =>
-          item.id === rule.id
-            ? { ...item, status: enabled ? "正常" : "已停用" }
-            : item,
-        ),
-      );
-      notifyDataChanged();
-    } catch (error) {
-      setRulesState((current) =>
-        current.map((item) =>
-          item.id === rule.id ? { ...item, enabled: previous } : item,
-        ),
-      );
-      setStatusMessage(`切换反向代理规则失败：${String(error)}`);
-      setMessageType("error");
-    } finally {
-      setMutating(false);
-      window.setTimeout(() => setStatusMessage(""), 4200);
-    }
-  }
-
-  async function batchEnable(enabled: boolean) {
-    setMutating(true);
-    try {
-      for (const id of Array.from(selectedIds)) {
-        await invokeCommand("enable_reverse_proxy_rule", {
-          ruleId: id,
-          enabled,
-        });
-      }
-      setRulesState((current) =>
-        current.map((rule) =>
-          selectedIds.has(rule.id)
-            ? { ...rule, enabled, status: enabled ? "正常" : "已停用" }
-            : rule,
-        ),
-      );
-      setStatusMessage(enabled ? "已启用选中反代" : "已禁用选中反代");
-      setMessageType("success");
+      if (action === "delete") setRules(updated);
+      else setRulesState(updated.map(normalizeRule));
+      const result = ruleActionResult(updated, ids, action);
+      setStatusMessage(result.message);
+      setMessageType(result.type);
       notifyDataChanged();
     } catch (error) {
       await loadRules();
-      setStatusMessage(`批量更新反向代理失败：${String(error)}`);
-      setMessageType("error");
-    } finally {
-      setMutating(false);
-      window.setTimeout(() => setStatusMessage(""), 4200);
-    }
-  }
-
-  async function batchDelete() {
-    setMutating(true);
-    try {
-      for (const id of Array.from(selectedIds)) {
-        await invokeCommand("delete_reverse_proxy_rule", { ruleId: id });
-      }
-      setRules(rules.filter((rule) => !selectedIds.has(rule.id)));
-      setStatusMessage("已删除选中反代");
-      setMessageType("success");
-      notifyDataChanged();
-    } catch (error) {
-      await loadRules();
-      setStatusMessage(`批量删除反向代理失败：${String(error)}`);
+      setStatusMessage(`更新反代规则失败：${String(error)}`);
       setMessageType("error");
     } finally {
       setMutating(false);
@@ -495,7 +420,7 @@ export default function ReverseProxyPanel() {
             <button
               className="btn btn-secondary"
               disabled={!selectedCount || loading || mutating}
-              onClick={() => batchEnable(true)}
+              onClick={() => mutateRules("enable")}
             >
               <Play size={13} />
               启用
@@ -503,7 +428,7 @@ export default function ReverseProxyPanel() {
             <button
               className="btn btn-secondary"
               disabled={!selectedCount || loading || mutating}
-              onClick={() => batchEnable(false)}
+              onClick={() => mutateRules("disable")}
             >
               <Pause size={13} />
               停用
@@ -511,7 +436,7 @@ export default function ReverseProxyPanel() {
             <button
               className="btn btn-secondary"
               disabled={!selectedCount || loading || mutating}
-              onClick={batchDelete}
+              onClick={() => mutateRules("delete")}
             >
               <Trash2 size={13} />
               删除
@@ -612,7 +537,7 @@ export default function ReverseProxyPanel() {
                           checked={rule.enabled}
                           disabled={mutating}
                           onChange={(event) =>
-                            setRuleEnabled(rule, event.target.checked)
+                            mutateRules(event.target.checked ? "enable" : "disable", [rule.id])
                           }
                         />
                         <span className="toggle-slider" />
@@ -632,7 +557,7 @@ export default function ReverseProxyPanel() {
                           className="icon-action danger-text"
                           aria-label={`删除 ${rule.domain}`}
                           disabled={mutating}
-                          onClick={() => deleteRule(rule.id)}
+                          onClick={() => mutateRules("delete", [rule.id])}
                         >
                           <Trash2 size={15} />
                         </button>

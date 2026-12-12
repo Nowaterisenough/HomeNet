@@ -11,6 +11,10 @@ const checks = [
   ["src/App.tsx", 'invokeCommand<RuntimeStatus>("get_runtime_status", { allowCached })'],
   ["src/App.tsx", 'invokeCommand<AppUpdateResult>("check_app_update")'],
   ["src/App.tsx", 'invokeCommand<AppUpdateResult>("install_app_update",'],
+  ["src/components/ForwardRulesPanel.tsx", '"mutate_forward_rules"'],
+  ["src/components/ReverseProxyPanel.tsx", '"mutate_reverse_proxy_rules"'],
+  ["src-tauri/src/lib.rs", "commands::rules::mutate_forward_rules"],
+  ["src-tauri/src/lib.rs", "commands::rules::mutate_reverse_proxy_rules"],
   [
     "src/components/ForwardRulesPanel.tsx",
     'invokeCommand<ForwardRule[]>("list_forward_rules")',

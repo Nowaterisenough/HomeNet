@@ -16,7 +16,7 @@ export function formatEndpoint(address: string, port: number | string): string {
 export function statusTone(
   value: string,
 ): "success" | "warning" | "error" | "neutral" {
-  if (/失败|错误|异常|冲突|error|fail/i.test(value)) return "error";
+  if (/失败|错误|异常|冲突|证书缺失|error|fail/i.test(value)) return "error";
   if (/未连接|等待|离线|warning|warn/i.test(value)) return "warning";
   if (/正常|运行中|成功|已同步|无需更新|未变化|无需变更/i.test(value))
     return "success";

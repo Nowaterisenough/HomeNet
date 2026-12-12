@@ -2,6 +2,7 @@ mod autostart;
 mod certificates;
 mod commands;
 mod config;
+mod config_store;
 mod ddns;
 pub(crate) mod device_discovery;
 mod forward;
@@ -53,6 +54,7 @@ pub fn run() {
     let app_state = commands::AppState {
         ddns_config_changed: tokio::sync::watch::channel(()).0,
         config: Mutex::new(app_config),
+        renewals: TokioMutex::default(),
         forward_manager: TokioMutex::new(forward::manager::ForwardManager::new()),
         reverse_proxy_manager: TokioMutex::new(reverse_proxy::ReverseProxyManager::new()),
         webdav_manager: TokioMutex::new(webdav::WebDavManager::new()),
@@ -82,14 +84,16 @@ pub fn run() {
             commands::delete_device_ddns_config,
             commands::get_device_ddns_current_record,
             commands::trigger_device_ddns_update,
-            commands::list_forward_rules,
-            commands::save_forward_rule,
-            commands::delete_forward_rule,
-            commands::enable_forward_rule,
-            commands::list_reverse_proxy_rules,
-            commands::save_reverse_proxy_rule,
-            commands::delete_reverse_proxy_rule,
-            commands::enable_reverse_proxy_rule,
+            commands::rules::list_forward_rules,
+            commands::rules::mutate_forward_rules,
+            commands::rules::save_forward_rule,
+            commands::rules::delete_forward_rule,
+            commands::rules::enable_forward_rule,
+            commands::rules::list_reverse_proxy_rules,
+            commands::rules::mutate_reverse_proxy_rules,
+            commands::rules::save_reverse_proxy_rule,
+            commands::rules::delete_reverse_proxy_rule,
+            commands::rules::enable_reverse_proxy_rule,
             commands::issue_reverse_proxy_certificate,
             commands::get_webdav_config,
             commands::save_webdav_config,
@@ -144,6 +148,16 @@ pub fn run() {
             let reverse_proxy_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 reverse_proxy_background_task(reverse_proxy_handle).await;
+            });
+
+            // ACME propagation delays must not delay listener reconciliation.
+            let certificate_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let state = certificate_handle.state::<commands::AppState>();
+                loop {
+                    commands::renewals::ensure_reverse_proxy_certificates(&state).await;
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                }
             });
 
             // -- WebDAV manager background task -----------------------
@@ -426,7 +440,7 @@ async fn forward_background_task(app: tauri::AppHandle) {
 
     let state = app.state::<commands::AppState>();
     loop {
-        commands::reapply_forward_rules(&state).await;
+        commands::rules::reapply_forward_rules(&state).await;
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
     }
 }
@@ -435,8 +449,7 @@ async fn reverse_proxy_background_task(app: tauri::AppHandle) {
     config::add_log("info", "反代", "反向代理后台任务已启动");
     let state = app.state::<commands::AppState>();
     loop {
-        commands::ensure_reverse_proxy_certificates(&state).await;
-        commands::reapply_reverse_proxy_rules(&state).await;
+        commands::rules::reapply_reverse_proxy_rules(&state).await;
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
     }
 }
@@ -445,18 +458,8 @@ async fn webdav_background_task(app: tauri::AppHandle) {
     config::add_log("info", "WebDAV", "WebDAV 管理后台任务已启动");
 
     loop {
-        let webdav_config = {
-            let state = app.state::<commands::AppState>();
-            let config = state.config.lock().unwrap();
-            config.webdav.clone()
-        };
         let state = app.state::<commands::AppState>();
-        state
-            .webdav_manager
-            .lock()
-            .await
-            .apply(&webdav_config)
-            .await;
+        commands::reapply_webdav(&state).await;
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
     }
 }

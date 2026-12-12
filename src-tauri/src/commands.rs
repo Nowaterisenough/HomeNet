@@ -1,3 +1,6 @@
+pub(crate) mod renewals;
+pub(crate) mod rules;
+use crate::config_store::{read_config, update_config};
 use chrono::Local;
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -16,9 +19,9 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::config::{
-    add_log, normalize_forward_rule, normalize_reverse_proxy_rule, save_config, AppConfig,
-    DdnsConfig, DeviceDdnsConfig, ForwardRule, LogEntry, ReverseProxyRule, RuntimeStatus,
-    WebDavAccount, WebDavConfig,
+    add_log, normalize_forward_rule, normalize_reverse_proxy_rule, AppConfig, DdnsConfig,
+    DeviceDdnsConfig, ForwardRule, LogEntry, ReverseProxyRule, RuntimeStatus, WebDavAccount,
+    WebDavConfig,
 };
 use crate::ddns::NetworkInterfaceInfo;
 use crate::device_discovery::LanDevice;
@@ -36,6 +39,7 @@ use crate::webdav::{
 pub struct AppState {
     pub ddns_config_changed: tokio::sync::watch::Sender<()>,
     pub config: Mutex<AppConfig>,
+    pub renewals: TokioMutex<renewals::RenewalSchedule>,
     pub forward_manager: TokioMutex<ForwardManager>,
     pub reverse_proxy_manager: TokioMutex<ReverseProxyManager>,
     pub webdav_manager: TokioMutex<WebDavManager>,
@@ -142,28 +146,6 @@ impl UpdateAssetKind {
             Self::MacosArm64AppZip => "macOS ARM64 应用包",
         }
     }
-}
-
-// ---------------------------------------------------------------------------
-// Helper: extract current AppConfig from state
-// ---------------------------------------------------------------------------
-
-fn read_config(state: &AppState) -> Result<AppConfig, String> {
-    state
-        .config
-        .lock()
-        .map(|g| g.clone())
-        .map_err(|e| format!("读取配置失败：{}", e))
-}
-
-fn write_config(state: &AppState, new_cfg: &AppConfig) -> Result<(), String> {
-    save_config(new_cfg)?;
-    let mut guard = state
-        .config
-        .lock()
-        .map_err(|e| format!("写入配置失败：{}", e))?;
-    *guard = new_cfg.clone();
-    Ok(())
 }
 
 fn parse_release_version(value: &str) -> Option<Version> {
@@ -984,12 +966,26 @@ pub(crate) fn apply_device_ddns_status_if_current(
     last_online: Option<bool>,
     touch_update_time: bool,
 ) -> Result<bool, String> {
-    let mut guard = state
-        .config
-        .lock()
-        .map_err(|e| format!("写入设备 DDNS 结果失败：{}", e))?;
+    update_config(&state.config, |cfg| {
+        Ok(write_device_status(
+            cfg,
+            identity,
+            selected_ip,
+            &last_result,
+            last_online,
+            touch_update_time,
+        ))
+    })
+}
 
-    let mut cfg = guard.clone();
+fn write_device_status(
+    cfg: &mut AppConfig,
+    identity: &DeviceDdnsOperationIdentity,
+    selected_ip: Option<String>,
+    last_result: &str,
+    last_online: Option<bool>,
+    touch_update_time: bool,
+) -> bool {
     let mut updated = false;
 
     for device_config in &mut cfg.device_ddns_configs {
@@ -997,7 +993,7 @@ pub(crate) fn apply_device_ddns_status_if_current(
             apply_device_ddns_status(
                 device_config,
                 selected_ip.clone(),
-                &last_result,
+                last_result,
                 last_online,
                 touch_update_time,
             );
@@ -1010,20 +1006,14 @@ pub(crate) fn apply_device_ddns_status_if_current(
         apply_device_ddns_status(
             &mut cfg.device_ddns,
             selected_ip,
-            &last_result,
+            last_result,
             last_online,
             touch_update_time,
         );
         updated = true;
     }
 
-    if !updated {
-        return Ok(false);
-    }
-
-    save_config(&cfg)?;
-    *guard = cfg;
-    Ok(true)
+    updated
 }
 
 fn apply_device_ddns_status(
@@ -1307,94 +1297,6 @@ fn apply_issued_certificate_to_rule(
     rule.certificate = format!("自动证书，有效期至 {}", issued.expires_at);
 }
 
-async fn issue_reverse_proxy_certificate_by_id(
-    state: &AppState,
-    rule_id: &str,
-) -> Result<ReverseProxyRule, String> {
-    let rule = read_config(state)?
-        .reverse_proxy_rules
-        .into_iter()
-        .find(|rule| rule.id == rule_id)
-        .ok_or_else(|| format!("未找到反向代理规则：{}", rule_id))?;
-    validate_reverse_proxy_rule(&rule)?;
-
-    let issued = match crate::certificates::issue_certificate(&rule).await {
-        Ok(issued) => issued,
-        Err(error) => {
-            let mut cfg = read_config(state)?;
-            if let Some(existing) = cfg
-                .reverse_proxy_rules
-                .iter_mut()
-                .find(|existing| existing.id == rule_id)
-            {
-                existing.certificate_last_error = error.clone();
-                existing.status = "证书错误".to_string();
-                let _ = write_config(state, &cfg);
-            }
-            add_log(
-                "error",
-                "证书",
-                &format!("反代自动证书申请失败：{}，{}", rule.domain, error),
-            );
-            return Err(error);
-        }
-    };
-
-    let mut cfg = read_config(state)?;
-    let saved_rule = if let Some(existing) = cfg
-        .reverse_proxy_rules
-        .iter_mut()
-        .find(|existing| existing.id == rule_id)
-    {
-        apply_issued_certificate_to_rule(existing, &issued);
-        existing.status = if existing.enabled {
-            "正常".to_string()
-        } else {
-            "已禁用".to_string()
-        };
-        existing.clone()
-    } else {
-        return Err(format!("未找到反向代理规则：{}", rule_id));
-    };
-
-    write_config(state, &cfg)?;
-    add_log(
-        "info",
-        "证书",
-        &format!(
-            "反代自动证书已签发：{} -> {}",
-            saved_rule.domain, saved_rule.certificate_path
-        ),
-    );
-    reapply_reverse_proxy_rules(state).await;
-    Ok(saved_rule)
-}
-
-pub(crate) async fn ensure_reverse_proxy_certificates(state: &AppState) {
-    let candidates = match read_config(state) {
-        Ok(config) => config
-            .reverse_proxy_rules
-            .into_iter()
-            .filter(|rule| rule.enabled && crate::certificates::certificate_renewal_due(rule))
-            .collect::<Vec<_>>(),
-        Err(error) => {
-            add_log(
-                "error",
-                "证书",
-                &format!("读取反代证书配置失败：{}", error),
-            );
-            return;
-        }
-    };
-
-    for rule in candidates {
-        if rule.id.trim().is_empty() {
-            continue;
-        }
-        let _ = issue_reverse_proxy_certificate_by_id(state, &rule.id).await;
-    }
-}
-
 // Managers return results in listener order, which may differ from configuration order.
 fn changed_rule_statuses<'a>(
     rules: impl Iterator<Item = (&'a str, &'a str)>,
@@ -1409,77 +1311,12 @@ fn changed_rule_statuses<'a>(
         .collect()
 }
 
-/// After rules change, re-apply the forward manager.
-pub(crate) async fn reapply_forward_rules(state: &AppState) {
-    let mut manager = state.forward_manager.lock().await;
-    let rules = {
-        let config = state.config.lock().unwrap();
-        config.forward_rules.clone()
-    };
-    let results = manager.apply_rules(&rules).await;
-
-    // Write status updates back to config
-    if results.is_empty() {
-        return;
-    }
-    let mut config = state.config.lock().unwrap();
-    let changes = changed_rule_statuses(
-        config.forward_rules.iter()
-            .map(|rule| (rule.id.as_str(), rule.status.as_str())),
-        results.into_iter().map(|result| (result.rule_id, result.status)),
-    );
-    if changes.is_empty() {
-        return;
-    }
-    // Publish only after persistence so a failed save is retried next tick.
-    let mut updated = config.clone();
-    for (index, status) in changes {
-        updated.forward_rules[index].status = status;
-    }
-    match save_config(&updated) {
-        Ok(()) => *config = updated,
-        Err(error) => add_log("warn", "配置", &error),
-    }
-}
-
-pub(crate) async fn reapply_reverse_proxy_rules(state: &AppState) {
-    let mut manager = state.reverse_proxy_manager.lock().await;
-    let rules = {
-        let config = state.config.lock().unwrap();
-        config.reverse_proxy_rules.clone()
-    };
-    let results = manager.apply_rules(&rules).await;
-
-    if results.is_empty() {
-        return;
-    }
-
-    let mut config = state.config.lock().unwrap();
-    let changes = changed_rule_statuses(
-        config.reverse_proxy_rules.iter()
-            .map(|rule| (rule.id.as_str(), rule.status.as_str())),
-        results.into_iter().map(|result| (result.rule_id, result.status)),
-    );
-    if changes.is_empty() {
-        return;
-    }
-    // Publish only after persistence so a failed save is retried next tick.
-    let mut updated = config.clone();
-    for (index, status) in changes {
-        updated.reverse_proxy_rules[index].status = status;
-    }
-    match save_config(&updated) {
-        Ok(()) => *config = updated,
-        Err(error) => add_log("warn", "配置", &error),
-    }
-}
-
-async fn reapply_webdav(state: &AppState) -> WebDavRuntimeStatus {
+pub(crate) async fn reapply_webdav(state: &AppState) -> WebDavRuntimeStatus {
+    let mut manager = state.webdav_manager.lock().await;
     let config = {
         let config = state.config.lock().unwrap();
         config.webdav.clone()
     };
-    let mut manager = state.webdav_manager.lock().await;
     manager.apply(&config).await
 }
 
@@ -1569,7 +1406,7 @@ pub async fn get_runtime_status(
     state: State<'_, AppState>,
     allow_cached: Option<bool>,
 ) -> Result<RuntimeStatus, String> {
-    let cfg = read_config(&state)?;
+    let cfg = read_config(&state.config)?.clone();
 
     let enabled_count = cfg.forward_rules.iter().filter(|r| r.enabled).count();
     let enabled_reverse_proxy_count = cfg.reverse_proxy_rules.iter().filter(|r| r.enabled).count();
@@ -1600,8 +1437,7 @@ pub async fn get_runtime_status(
 
 #[tauri::command]
 pub async fn get_ddns_config(state: State<'_, AppState>) -> Result<DdnsConfig, String> {
-    let cfg = read_config(&state)?;
-    Ok(cfg.ddns)
+    Ok(read_config(&state.config)?.ddns.clone())
 }
 
 #[tauri::command]
@@ -1609,10 +1445,11 @@ pub async fn save_ddns_config(
     state: State<'_, AppState>,
     config: DdnsConfig,
 ) -> Result<(), String> {
-    let mut cfg = read_config(&state)?;
     let domain = ddns_domain(&config);
-    cfg.ddns = config;
-    write_config(&state, &cfg)?;
+    update_config(&state.config, |cfg| {
+        cfg.ddns = config;
+        Ok(())
+    })?;
     state.ddns_config_changed.send_replace(());
     add_log("info", "DDNS", &format!("DDNS 配置已保存：{}", domain));
     Ok(())
@@ -1623,8 +1460,10 @@ pub async fn test_ddns_connection(
     state: State<'_, AppState>,
     config: Option<DdnsConfig>,
 ) -> Result<String, String> {
-    let cfg = read_config(&state)?;
-    let ddns_config = config.unwrap_or(cfg.ddns);
+    let ddns_config = match config {
+        Some(config) => config,
+        None => read_config(&state.config)?.ddns.clone(),
+    };
     validate_ddns_config(&ddns_config)?;
     let client = crate::ddns::aliyun::AliyunDdns::new(ddns_config);
     let result = client.test_connection().await?;
@@ -1636,7 +1475,7 @@ pub async fn trigger_ddns_update(
     state: State<'_, AppState>,
     config: Option<DdnsConfig>,
 ) -> Result<String, String> {
-    let cfg = read_config(&state)?;
+    let cfg = read_config(&state.config)?.clone();
     let ddns_config = config.unwrap_or(cfg.ddns);
     if !ddns_config.enabled {
         return Err("DDNS 未启用".to_string());
@@ -1657,9 +1496,9 @@ pub async fn trigger_ddns_update(
 
 #[tauri::command]
 pub async fn get_ddns_current_record(state: State<'_, AppState>) -> Result<String, String> {
-    let cfg = read_config(&state)?;
-    validate_ddns_config(&cfg.ddns)?;
-    let client = crate::ddns::aliyun::AliyunDdns::new(cfg.ddns);
+    let ddns = read_config(&state.config)?.ddns.clone();
+    validate_ddns_config(&ddns)?;
+    let client = crate::ddns::aliyun::AliyunDdns::new(ddns);
     client.describe_record().await
 }
 
@@ -1670,8 +1509,8 @@ pub async fn list_network_interfaces() -> Result<Vec<NetworkInterfaceInfo>, Stri
 
 #[tauri::command]
 pub async fn get_ipv6_interface(state: State<'_, AppState>) -> Result<String, String> {
-    let cfg = read_config(&state)?;
-    Ok(cfg.ipv6_interface)
+    let cfg = read_config(&state.config)?;
+    Ok(cfg.ipv6_interface.clone())
 }
 
 #[tauri::command]
@@ -1679,10 +1518,11 @@ pub async fn set_ipv6_interface(
     state: State<'_, AppState>,
     interface_name: String,
 ) -> Result<(), String> {
-    let mut cfg = read_config(&state)?;
     let normalized_name = interface_name.trim().to_string();
-    cfg.ipv6_interface = normalized_name.clone();
-    write_config(&state, &cfg)?;
+    update_config(&state.config, |cfg| {
+        cfg.ipv6_interface.clone_from(&normalized_name);
+        Ok(())
+    })?;
     state.ddns_config_changed.send_replace(());
     add_log(
         "info",
@@ -1701,8 +1541,7 @@ pub async fn set_ipv6_interface(
 
 #[tauri::command]
 pub async fn list_lan_devices(state: State<'_, AppState>) -> Result<Vec<LanDevice>, String> {
-    let cfg = read_config(&state)?;
-    let configs = active_device_ddns_configs(&cfg);
+    let configs = active_device_ddns_configs(&*read_config(&state.config)?);
     refresh_device_addresses(&configs).await
 }
 
@@ -1721,18 +1560,18 @@ pub(crate) async fn refresh_device_addresses(
 pub async fn get_device_ddns_config(
     state: State<'_, AppState>,
 ) -> Result<DeviceDdnsConfig, String> {
-    let cfg = read_config(&state)?;
+    let cfg = read_config(&state.config)?;
     Ok(active_device_ddns_configs(&cfg)
         .into_iter()
         .next()
-        .unwrap_or(cfg.device_ddns))
+        .unwrap_or_else(|| cfg.device_ddns.clone()))
 }
 
 #[tauri::command]
 pub async fn list_device_ddns_configs(
     state: State<'_, AppState>,
 ) -> Result<Vec<DeviceDdnsConfig>, String> {
-    let cfg = read_config(&state)?;
+    let cfg = read_config(&state.config)?;
     Ok(active_device_ddns_configs(&cfg))
 }
 
@@ -1741,12 +1580,7 @@ pub async fn create_device_ddns_config(
     state: State<'_, AppState>,
     config: DeviceDdnsConfig,
 ) -> Result<DeviceDdnsConfig, String> {
-    // Check uniqueness and persist under one lock so simultaneous creates cannot overwrite each other.
-    let mut guard = state.config.lock().map_err(|error| error.to_string())?;
-    let mut next = guard.clone();
-    let binding = create_device_binding(&mut next, config)?;
-    save_config(&next)?;
-    *guard = next;
+    let binding = update_config(&state.config, |cfg| create_device_binding(cfg, config))?;
     state.ddns_config_changed.send_replace(());
     add_log(
         "info",
@@ -1762,13 +1596,11 @@ pub async fn save_device_ddns_config(
     config: DeviceDdnsConfig,
     original_record_key: Option<(String, String, String)>,
 ) -> Result<(), String> {
-    let mut guard = state.config.lock().map_err(|error| error.to_string())?;
-    let mut cfg = guard.clone();
     let domain = device_ddns_domain(&config);
     let device_name = config.device_name.trim().to_string();
-    save_device_binding(&mut cfg, config, original_record_key.as_ref())?;
-    save_config(&cfg)?;
-    *guard = cfg;
+    update_config(&state.config, |cfg| {
+        save_device_binding(cfg, config, original_record_key.as_ref())
+    })?;
     state.ddns_config_changed.send_replace(());
     add_log(
         "info",
@@ -1797,17 +1629,15 @@ pub async fn delete_device_ddns_config(
     device_mac: String,
     record_key: Option<(String, String, String)>,
 ) -> Result<(), String> {
-    let mut guard = state.config.lock().map_err(|error| error.to_string())?;
-    let mut cfg = guard.clone();
-    let changed = delete_device_ddns_config_from_config(
-        &mut cfg,
-        &device_id,
-        &device_mac,
-        record_key.as_ref(),
-    );
+    let changed = update_config(&state.config, |cfg| {
+        Ok(delete_device_ddns_config_from_config(
+            cfg,
+            &device_id,
+            &device_mac,
+            record_key.as_ref(),
+        ))
+    })?;
     if changed {
-        save_config(&cfg)?;
-        *guard = cfg;
         state.ddns_config_changed.send_replace(());
         add_log("info", "设备DDNS", "设备 DDNS 绑定已解除");
     } else if record_key.is_some() {
@@ -1818,11 +1648,7 @@ pub async fn delete_device_ddns_config(
 
 #[tauri::command]
 pub async fn get_device_ddns_current_record(state: State<'_, AppState>) -> Result<String, String> {
-    let cfg = read_config(&state)?;
-    let device_config = active_device_ddns_configs(&cfg)
-        .into_iter()
-        .next()
-        .unwrap_or(cfg.device_ddns);
+    let device_config = get_device_ddns_config(state).await?;
     validate_device_ddns_config(&device_config)?;
     let client = crate::ddns::aliyun::AliyunDdns::new(to_device_ddns_aliyun_config(&device_config));
     client.describe_record().await
@@ -1834,7 +1660,7 @@ pub async fn trigger_device_ddns_update(
     config: Option<DeviceDdnsConfig>,
 ) -> Result<String, String> {
     let (device_config, hint_configs) = {
-        let cfg = read_config(&state)?;
+        let cfg = read_config(&state.config)?;
         let device_config = match config {
             Some(config) => config,
             None => active_device_ddns_configs(&cfg)
@@ -1935,247 +1761,16 @@ pub async fn trigger_device_ddns_update(
 }
 
 #[tauri::command]
-pub async fn list_forward_rules(state: State<'_, AppState>) -> Result<Vec<ForwardRule>, String> {
-    let cfg = read_config(&state)?;
-    Ok(cfg.forward_rules)
-}
-
-#[tauri::command]
-pub async fn save_forward_rule(
-    state: State<'_, AppState>,
-    mut rule: ForwardRule,
-) -> Result<ForwardRule, String> {
-    ensure_supported_forward_mode(&rule.mode)?;
-    normalize_forward_rule(&mut rule);
-    validate_forward_rule(&rule)?;
-    let mut cfg = read_config(&state)?;
-    let is_new = rule.id.trim().is_empty();
-    if rule.status.trim().is_empty() {
-        rule.status = if rule.enabled {
-            "正常".into()
-        } else {
-            "已禁用".into()
-        };
-    }
-
-    if is_new {
-        rule.id = Uuid::new_v4().to_string();
-        rule.status = if rule.enabled {
-            "正常".into()
-        } else {
-            "已禁用".into()
-        };
-        cfg.forward_rules.push(rule.clone());
-    } else {
-        if let Some(existing) = cfg.forward_rules.iter_mut().find(|r| r.id == rule.id) {
-            *existing = rule.clone();
-        } else {
-            cfg.forward_rules.push(rule.clone());
-        }
-    }
-
-    let saved_rule = rule;
-
-    write_config(&state, &cfg)?;
-    add_log(
-        "info",
-        "转发",
-        &format!(
-            "转发规则已{}：{}",
-            if is_new { "新增" } else { "保存" },
-            describe_forward_rule(&saved_rule)
-        ),
-    );
-    reapply_forward_rules(&state).await;
-    Ok(saved_rule)
-}
-
-#[tauri::command]
-pub async fn delete_forward_rule(
-    state: State<'_, AppState>,
-    rule_id: String,
-) -> Result<(), String> {
-    let mut cfg = read_config(&state)?;
-    let removed = cfg.forward_rules.iter().find(|r| r.id == rule_id).cloned();
-    let Some(rule) = removed else {
-        return Err(format!("未找到转发规则：{}", rule_id));
-    };
-    cfg.forward_rules.retain(|r| r.id != rule_id);
-    write_config(&state, &cfg)?;
-    add_log(
-        "info",
-        "转发",
-        &format!("转发规则已删除：{}", describe_forward_rule(&rule)),
-    );
-    reapply_forward_rules(&state).await;
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn enable_forward_rule(
-    state: State<'_, AppState>,
-    rule_id: String,
-    enabled: bool,
-) -> Result<(), String> {
-    let mut cfg = read_config(&state)?;
-    let updated = if let Some(rule) = cfg.forward_rules.iter_mut().find(|r| r.id == rule_id) {
-        rule.enabled = enabled;
-        rule.status = if enabled {
-            "正常".into()
-        } else {
-            "已禁用".into()
-        };
-        Some(rule.clone())
-    } else {
-        None
-    };
-
-    let Some(rule) = updated else {
-        return Err(format!("未找到转发规则：{}", rule_id));
-    };
-
-    write_config(&state, &cfg)?;
-    add_log(
-        "info",
-        "转发",
-        &format!(
-            "转发规则已{}：{}",
-            if enabled { "启用" } else { "禁用" },
-            describe_forward_rule(&rule)
-        ),
-    );
-    reapply_forward_rules(&state).await;
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn list_reverse_proxy_rules(
-    state: State<'_, AppState>,
-) -> Result<Vec<ReverseProxyRule>, String> {
-    let cfg = read_config(&state)?;
-    Ok(cfg.reverse_proxy_rules)
-}
-
-#[tauri::command]
-pub async fn save_reverse_proxy_rule(
-    state: State<'_, AppState>,
-    mut rule: ReverseProxyRule,
-) -> Result<ReverseProxyRule, String> {
-    normalize_reverse_proxy_rule(&mut rule);
-    validate_reverse_proxy_rule(&rule)?;
-
-    let mut cfg = read_config(&state)?;
-    let is_new = rule.id.trim().is_empty();
-    if is_new {
-        rule.id = Uuid::new_v4().to_string();
-        rule.status = if rule.enabled {
-            "正常".into()
-        } else {
-            "已禁用".into()
-        };
-        cfg.reverse_proxy_rules.push(rule.clone());
-    } else if let Some(existing) = cfg
-        .reverse_proxy_rules
-        .iter_mut()
-        .find(|existing| existing.id == rule.id)
-    {
-        *existing = rule.clone();
-    } else {
-        cfg.reverse_proxy_rules.push(rule.clone());
-    }
-
-    let saved_rule = rule;
-    write_config(&state, &cfg)?;
-    add_log(
-        "info",
-        "反代",
-        &format!(
-            "反向代理规则已{}：{}",
-            if is_new { "新增" } else { "保存" },
-            describe_reverse_proxy_rule(&saved_rule)
-        ),
-    );
-    reapply_reverse_proxy_rules(&state).await;
-    Ok(saved_rule)
-}
-
-#[tauri::command]
-pub async fn delete_reverse_proxy_rule(
-    state: State<'_, AppState>,
-    rule_id: String,
-) -> Result<(), String> {
-    let mut cfg = read_config(&state)?;
-    let removed = cfg
-        .reverse_proxy_rules
-        .iter()
-        .find(|rule| rule.id == rule_id)
-        .cloned();
-    let Some(rule) = removed else {
-        return Err(format!("未找到反向代理规则：{}", rule_id));
-    };
-    cfg.reverse_proxy_rules.retain(|rule| rule.id != rule_id);
-    write_config(&state, &cfg)?;
-    add_log(
-        "info",
-        "反代",
-        &format!("反向代理规则已删除：{}", describe_reverse_proxy_rule(&rule)),
-    );
-    reapply_reverse_proxy_rules(&state).await;
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn enable_reverse_proxy_rule(
-    state: State<'_, AppState>,
-    rule_id: String,
-    enabled: bool,
-) -> Result<(), String> {
-    let mut cfg = read_config(&state)?;
-    let updated = if let Some(rule) = cfg
-        .reverse_proxy_rules
-        .iter_mut()
-        .find(|rule| rule.id == rule_id)
-    {
-        rule.enabled = enabled;
-        rule.status = if enabled {
-            "正常".into()
-        } else {
-            "已禁用".into()
-        };
-        Some(rule.clone())
-    } else {
-        None
-    };
-
-    let Some(rule) = updated else {
-        return Err(format!("未找到反向代理规则：{}", rule_id));
-    };
-
-    write_config(&state, &cfg)?;
-    add_log(
-        "info",
-        "反代",
-        &format!(
-            "反向代理规则已{}：{}",
-            if enabled { "启用" } else { "禁用" },
-            describe_reverse_proxy_rule(&rule)
-        ),
-    );
-    reapply_reverse_proxy_rules(&state).await;
-    Ok(())
-}
-
-#[tauri::command]
 pub async fn issue_reverse_proxy_certificate(
     state: State<'_, AppState>,
     rule_id: String,
 ) -> Result<ReverseProxyRule, String> {
-    issue_reverse_proxy_certificate_by_id(&state, &rule_id).await
+    renewals::issue(&state, &rule_id, true).await
 }
 
 #[tauri::command]
 pub async fn get_webdav_config(state: State<'_, AppState>) -> Result<WebDavConfigView, String> {
-    let config = read_config(&state)?.webdav;
+    let config = read_config(&state.config)?.webdav.clone();
     let manager = state.webdav_manager.lock().await;
     Ok(webdav_config_view(
         &config,
@@ -2189,10 +1784,15 @@ pub async fn save_webdav_config(
     state: State<'_, AppState>,
     request: SaveWebDavConfigRequest,
 ) -> Result<WebDavConfigView, String> {
-    let mut app_config = read_config(&state)?;
-    let webdav_config = webdav_config_from_request(&app_config.webdav, request).await?;
-    app_config.webdav = webdav_config.clone();
-    write_config(&state, &app_config)?;
+    let original = read_config(&state.config)?.webdav.clone();
+    let webdav_config = webdav_config_from_request(&original, request).await?;
+    update_config(&state.config, |cfg| {
+        if cfg.webdav != original {
+            return Err("文件服务配置已变更，请刷新后重试".into());
+        }
+        cfg.webdav.clone_from(&webdav_config);
+        Ok(())
+    })?;
     add_log(
         "info",
         "WebDAV",
@@ -2217,11 +1817,11 @@ pub async fn set_webdav_enabled(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<WebDavConfigView, String> {
-    let mut app_config = read_config(&state)?;
-    app_config.webdav.enabled = enabled;
-    validate_webdav_config(&app_config.webdav)?;
-    let webdav_config = app_config.webdav.clone();
-    write_config(&state, &app_config)?;
+    let webdav_config = update_config(&state.config, |cfg| {
+        cfg.webdav.enabled = enabled;
+        validate_webdav_config(&cfg.webdav)?;
+        Ok(cfg.webdav.clone())
+    })?;
     add_log(
         "info",
         "WebDAV",
@@ -2242,7 +1842,7 @@ pub async fn set_webdav_enabled(
 
 #[tauri::command]
 pub async fn test_webdav_service(state: State<'_, AppState>) -> Result<String, String> {
-    let config = read_config(&state)?.webdav;
+    let config = read_config(&state.config)?.webdav.clone();
     let status = state.webdav_manager.lock().await.status();
     if status.state != "running" {
         return Err(status.message);
@@ -2298,9 +1898,10 @@ pub async fn get_auto_start() -> Result<bool, String> {
 pub async fn set_auto_start(state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
     crate::autostart::set_autostart(enabled)?;
 
-    let mut cfg = read_config(&state)?;
-    cfg.auto_start = enabled;
-    write_config(&state, &cfg)?;
+    update_config(&state.config, |cfg| {
+        cfg.auto_start = enabled;
+        Ok(())
+    })?;
 
     add_log(
         "info",
@@ -2316,7 +1917,7 @@ pub async fn set_auto_start(state: State<'_, AppState>, enabled: bool) -> Result
 
 #[tauri::command]
 pub async fn get_auto_update_check(state: State<'_, AppState>) -> Result<bool, String> {
-    Ok(read_config(&state)?.auto_check_updates)
+    Ok(read_config(&state.config)?.auto_check_updates)
 }
 
 #[tauri::command]
@@ -2324,9 +1925,10 @@ pub async fn set_auto_update_check(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<(), String> {
-    let mut cfg = read_config(&state)?;
-    cfg.auto_check_updates = enabled;
-    write_config(&state, &cfg)?;
+    update_config(&state.config, |cfg| {
+        cfg.auto_check_updates = enabled;
+        Ok(())
+    })?;
     add_log(
         "info",
         "更新",

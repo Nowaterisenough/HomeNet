@@ -11,7 +11,7 @@ use uuid::Uuid;
 // Data models – persisted to config.toml
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default = "default_version")]
     pub version: String,
@@ -140,7 +140,7 @@ pub struct DeviceDdnsConfig {
     pub last_online: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForwardRule {
     #[serde(default)]
     pub id: String,
@@ -173,7 +173,7 @@ pub struct ForwardRule {
     pub status: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReverseProxyRule {
     #[serde(default)]
     pub id: String,
