@@ -1182,6 +1182,31 @@ input:disabled {
 .settings-update-row dt {
   flex-shrink: 0;
 }
+.update-detail {
+  flex: 1;
+  min-width: 0;
+  max-width: 540px;
+}
+.update-line, .update-transfer {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.update-line { justify-content: space-between; }
+.update-transfer {
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+}
+.update-transfer strong { color: var(--color-primary-text); font-weight: 600; }
+.update-progress {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  height: 6px;
+  accent-color: var(--color-primary);
+}
 .update-message {
   overflow-wrap: anywhere;
 }

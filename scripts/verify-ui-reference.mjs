@@ -151,6 +151,7 @@ const requiredChecks = [
   ["src-tauri/src/commands/update_download.rs", "header::RANGE"],
   ["src-tauri/src/commands.rs", "UpdateNetwork::detect().await"],
   ["src/App.tsx", "new Channel<UpdateProgress>"],
+  ["src/components/RuntimeSettingsPanel.tsx", "更新包下载进度"],
   ["src-tauri/src/commands.rs", "install_unsigned_app_update"],
   ["src-tauri/src/commands.rs", 'verification: "github_https".to_string()'],
   ["src-tauri/src/commands.rs", "clear_macos_application_quarantine"],

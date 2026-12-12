@@ -2,6 +2,7 @@ import { useId } from "react";
 import { Info } from "lucide-react";
 import SelectionIndicator from "./SelectionIndicator";
 import type { ThemeMode } from "../types";
+import { downloadInfo, type UpdateProgress } from "../utils/updateProgress";
 import { formatUptime } from "../utils/presentation";
 
 const themeOptions = [
@@ -48,7 +49,9 @@ function PreferenceRow<T extends string | boolean>({
         role="radiogroup"
         aria-labelledby={id}
       >
-        <SelectionIndicator selectedIndex={options.findIndex((option) => option.value === value)} />
+        <SelectionIndicator
+          selectedIndex={options.findIndex((option) => option.value === value)}
+        />
         {options.map((option) => (
           <label key={String(option.value)}>
             <input
@@ -75,6 +78,7 @@ interface RuntimeSettingsPanelProps {
   autoUpdateCheckSaving: boolean;
   updateChecking: boolean;
   updateInstalling: boolean;
+  updateProgress: UpdateProgress | null;
   updateStatusMessage: string;
   updateStatusType: "normal" | "success" | "error";
   restarting: boolean;
@@ -96,6 +100,7 @@ export default function RuntimeSettingsPanel({
   autoUpdateCheckSaving,
   updateChecking,
   updateInstalling,
+  updateProgress,
   updateStatusMessage,
   updateStatusType,
   restarting,
@@ -108,8 +113,20 @@ export default function RuntimeSettingsPanel({
   onThemeChange,
 }: RuntimeSettingsPanelProps) {
   const updateBusy = updateChecking || updateInstalling || restarting;
+  const download =
+    updateProgress && ["downloading", "retrying"].includes(updateProgress.phase)
+      ? downloadInfo(updateProgress)
+      : null;
   const updateButtonLabel = updateInstalling
-    ? "正在安装"
+    ? (
+        {
+          checking: "正在核对",
+          downloading: "下载中",
+          retrying: "等待重试",
+          verifying: "正在校验",
+          installing: "正在安装",
+        } as const
+      )[updateProgress?.phase ?? "checking"]
     : updateChecking
       ? "正在检查"
       : availableUpdateVersion
@@ -164,9 +181,33 @@ export default function RuntimeSettingsPanel({
         <div className="settings-update-row">
           <dt>检查更新</dt>
           <dd>
-            <span role="status" className={`update-message update-${updateStatusType}`}>
-              {updateStatusMessage}
-            </span>
+            <div className="update-detail">
+              <div className="update-line">
+                <span
+                  role="status"
+                  className={`update-message update-${updateStatusType}`}
+                >
+                  {updateStatusMessage}
+                </span>
+                {download && (
+                  <span className="update-transfer">
+                    {download.percent !== undefined && (
+                      <strong>{download.percent}%</strong>
+                    )}
+                    <span>{download.size}</span>
+                    {download.rate && <span>{download.rate}</span>}
+                  </span>
+                )}
+              </div>
+              {download && (
+                <progress
+                  aria-label="更新包下载进度"
+                  className="update-progress"
+                  max={100}
+                  value={download.percent}
+                />
+              )}
+            </div>
             <button
               className="text-button"
               type="button"

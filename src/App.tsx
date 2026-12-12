@@ -94,6 +94,7 @@ export default function App() {
   const [pendingAutoUpdateCheck, setPendingAutoUpdateCheck] = useState<boolean | null>(null);
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateInstalling, setUpdateInstalling] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
   const [restarting, setRestarting] = useState(false);
   const [availableUpdate, setAvailableUpdate] =
     useState<AppUpdateResult | null>(null);
@@ -227,6 +228,7 @@ export default function App() {
 
     updateBusyRef.current = true;
     setUpdateInstalling(true);
+    setUpdateProgress(null);
     let listening = true;
     let stage = "检查更新失败";
     setUpdateStatusType("normal");
@@ -245,6 +247,7 @@ export default function App() {
           verifying: "校验更新失败",
           installing: "安装更新失败",
         }[event.phase];
+        setUpdateProgress(event);
         setUpdateStatusMessage(event.message ||
           `正在下载 ${update.latest_version}${event.retry ? "（重试中）" : ""}`);
       });
@@ -267,6 +270,7 @@ export default function App() {
       setUpdateStatusType("error");
     } finally {
       listening = false;
+      setUpdateProgress(null);
       setUpdateInstalling(false);
       updateBusyRef.current = false;
     }
@@ -406,6 +410,7 @@ export default function App() {
         autoUpdateCheckSaving={pendingAutoUpdateCheck !== null}
         updateChecking={updateChecking}
         updateInstalling={updateInstalling}
+        updateProgress={updateProgress}
         updateStatusMessage={updateStatusMessage}
         updateStatusType={updateStatusType}
         restarting={restarting}
