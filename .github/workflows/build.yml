@@ -137,7 +137,10 @@ jobs:
           node scripts/verify-port-expression.mjs
           node scripts/verify-ci-workflow.mjs
           node --test scripts/generate-updater-manifest.test.mjs
-          node --test scripts/device-inventory.test.mjs scripts/ddns-binding.test.mjs scripts/update-errors.test.mjs scripts/device-picker.test.mjs scripts/window-chrome.test.mjs
+          node --test scripts/device-inventory.test.mjs scripts/ddns-binding.test.mjs scripts/update-errors.test.mjs scripts/device-picker.test.mjs scripts/rule-actions.test.mjs scripts/window-chrome.test.mjs
+
+      - name: Test Rust backend
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
 
       - name: Build Tauri app
         if: ${{ github.event_name == 'pull_request' }}
