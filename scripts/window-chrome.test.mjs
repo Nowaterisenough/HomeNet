@@ -46,3 +46,26 @@ test("native fullscreen closing leaves its Space before hiding the background ap
   assert.match(handler, /WindowEvent::Resized\(_\)/);
   assert.match(handler, /!current\.is_fullscreen\(\)\.unwrap_or\(true\)/);
 });
+
+test("tray, rule and dialog switches place the sliding indicator before the options", () => {
+  for (const [component, group] of [
+    ["TrayStatus", "tray-tabs"],
+    ["TrayStatus", "filter-tabs"],
+    ["RuleList", "filter-tabs"],
+    ["CreateDdnsBindingDialog", "filter-tabs"],
+    ["WebDavPanel", "webdav-tabs"],
+  ]) {
+    const markup = source("src/components/" + component + ".tsx");
+    const start = markup.indexOf('className="' + group + '"');
+    assert.ok(start >= 0, component + ": " + group);
+    assert.match(markup.slice(start), /^[^>]*>\s*<SelectionIndicator\s+selectedIndex=/);
+  }
+});
+
+test("switch animations respect the system motion preference", () => {
+  for (const file of ["src/components/SelectionIndicator.tsx", "src/hooks/useSwitchMotion.ts"]) {
+    assert.match(source(file), /prefers-reduced-motion: reduce/);
+  }
+  assert.match(source("src/components/RuleList.tsx"), /useSwitchMotion<[^>]+>\(filter\)/);
+  assert.match(source("src/components/TrayStatus.tsx"), /useSwitchMotion<[^>]+>\(tab\)/);
+});

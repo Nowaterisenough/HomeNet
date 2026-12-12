@@ -275,6 +275,7 @@ td small {
 .filter-tabs,
 .webdav-tabs,
 .preference-segments {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -304,12 +305,21 @@ td small {
   font-size: 12px;
   white-space: nowrap;
 }
-.filter-tabs button[aria-pressed="true"],
-.webdav-tabs button.is-active,
+.filter-tabs > .selection-indicator,
+.webdav-tabs > .selection-indicator,
 .preference-segments > .selection-indicator {
+  inset-block: 3px;
   background: var(--color-segment-active);
-  color: var(--color-text-primary);
   box-shadow: 0 1px 3px #00000010;
+}
+.filter-tabs button[aria-pressed="true"],
+.webdav-tabs button[aria-pressed="true"],
+.preference-segments input:checked + span {
+  color: var(--color-text-primary);
+}
+.filter-tabs button:focus-visible,
+.webdav-tabs button:focus-visible {
+  outline-offset: -2px;
 }
 .filter-tabs small,
 .webdav-tabs button span {
@@ -1123,12 +1133,6 @@ input:disabled {
   font-size: 17px;
   font-weight: 650;
 }
-.preference-segments {
-  position: relative;
-}
-.preference-segments > .selection-indicator {
-  inset-block: 3px;
-}
 .preference-segments label {
   display: flex;
   position: relative;
@@ -1136,9 +1140,6 @@ input:disabled {
 .preference-segments label > span {
   pointer-events: none;
   transition: color .18s cubic-bezier(.2, .8, .2, 1), transform .14s cubic-bezier(.2, .8, .2, 1);
-}
-.preference-segments input:checked + span {
-  color: var(--color-text-primary);
 }
 @media (prefers-reduced-motion: no-preference) {
   .preference-segments label:active input:enabled + span {

@@ -18,6 +18,8 @@ import {
 import type { RuleAction } from "../utils/ruleActions";
 import PageHeading from "./PageHeading";
 import ConfirmAction from "./ConfirmAction";
+import SelectionIndicator from "./SelectionIndicator";
+import { useSwitchMotion } from "../hooks/useSwitchMotion";
 
 interface Props<T extends Rule> {
   proxy?: boolean;
@@ -82,6 +84,7 @@ export default function RuleList<T extends Rule>({
   messageType,
 }: Props<T>) {
   const [filter, setFilter] = useState<RuleFilter>("all");
+  const results = useSwitchMotion<HTMLTableSectionElement>(filter);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Set<string> | null>(null);
   const [removal, setRemoval] = useState<T[]>([]);
@@ -197,6 +200,9 @@ export default function RuleList<T extends Rule>({
               role="group"
               aria-label={`${title}状态筛选`}
             >
+              <SelectionIndicator
+                selectedIndex={filters.findIndex(([id]) => id === filter)}
+              />
               {filters.map(([id, label]) => (
                 <button
                   key={id}
@@ -288,7 +294,7 @@ export default function RuleList<T extends Rule>({
                 )}
               </tr>
             </thead>
-            <tbody>
+            <tbody ref={results}>
               {!visible.length && (
                 <tr>
                   <td className="empty-cell" colSpan={selecting ? 5 : 6}>

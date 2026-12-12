@@ -181,6 +181,20 @@ svg {
 .selection-indicator[data-visible="false"] {
   opacity: 0;
 }
+.tray-tabs > button,
+.filter-tabs > button,
+.webdav-tabs > button {
+  position: relative;
+  transition: color .18s cubic-bezier(.2, .8, .2, 1), transform .14s cubic-bezier(.2, .8, .2, 1);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tray-tabs > button:enabled:active,
+  .filter-tabs > button:enabled:active,
+  .webdav-tabs > button:enabled:active {
+    transform: scale(.96);
+    transition-duration: .06s;
+  }
+}
 .app-navigation button {
   position: relative;
   display: flex;

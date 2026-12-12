@@ -14,6 +14,7 @@ import {
   Users,
 } from "lucide-react";
 import PageHeading from "./PageHeading";
+import SelectionIndicator from "./SelectionIndicator";
 import EditorDrawer from "./EditorDrawer";
 import { invokeCommand } from "../lib/tauri";
 import type {
@@ -539,8 +540,9 @@ export default function WebDavPanel({
           }
         >
           <nav className="webdav-tabs" aria-label="WebDAV 设置分类">
+            <SelectionIndicator selectedIndex={activeTab === "service" ? 0 : 1} />
             <button
-              className={activeTab === "service" ? "is-active" : ""}
+              aria-pressed={activeTab === "service"}
               type="button"
               onClick={() => setActiveTab("service")}
             >
@@ -548,7 +550,7 @@ export default function WebDavPanel({
               服务设置
             </button>
             <button
-              className={activeTab === "accounts" ? "is-active" : ""}
+              aria-pressed={activeTab === "accounts"}
               type="button"
               onClick={() => setActiveTab("accounts")}
             >

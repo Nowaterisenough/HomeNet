@@ -15,6 +15,8 @@ import {
 } from "lucide-react";
 import { currentTauriWindow, invokeCommand } from "../lib/tauri";
 import { useTheme } from "../hooks/useTheme";
+import { useSwitchMotion } from "../hooks/useSwitchMotion";
+import SelectionIndicator from "./SelectionIndicator";
 import type { AppPage, ServiceSummary, TraySnapshot } from "../types";
 import { formatUptime, statusTone } from "../utils/presentation";
 import { serviceIssue, serviceIssues } from "../utils/serviceHealth";
@@ -26,9 +28,17 @@ const tabs = [
   { id: "services", label: "连接服务" },
   { id: "logs", label: "最近动态" },
 ] as const;
+const serviceFilters = [
+  ["all", "全部"],
+  ["enabled", "已启用"],
+  ["issue", "异常"],
+] as const;
 
 // Keep the user's view when the idle popover WebView is recreated.
-function readTrayView(): { tab: TrayTab; filter: "all" | "enabled" | "issue" } {
+function readTrayView(): {
+  tab: TrayTab;
+  filter: (typeof serviceFilters)[number][0];
+} {
   try {
     const saved = JSON.parse(
       localStorage.getItem("homenet:tray-view") || "null",
@@ -87,6 +97,10 @@ export default function TrayStatus() {
   useTheme();
   const [view, setView] = useState(readTrayView);
   const { tab, filter } = view;
+  const panel = useSwitchMotion<HTMLElement>(tab);
+  const serviceList = useSwitchMotion<HTMLElement>(
+    tab === "services" ? filter : null,
+  );
   const [snapshot, setSnapshot] = useState<TraySnapshot | null>(null);
   const [active, setActive] = useState(!currentTauriWindow());
   const [loading, setLoading] = useState(false);
@@ -216,6 +230,11 @@ export default function TrayStatus() {
       : filter === "enabled"
         ? enabledServices
         : (snapshot?.services ?? []);
+  const serviceCounts = {
+    all: snapshot?.services.length,
+    enabled: enabledServices.length,
+    issue: issues.length,
+  };
   const metrics = [
     {
       label: "设备 DDNS",
@@ -273,6 +292,9 @@ export default function TrayStatus() {
         </div>
       </header>
       <div className="tray-tabs" role="tablist" aria-label="状态视图">
+        <SelectionIndicator
+          selectedIndex={tabs.findIndex((item) => item.id === tab)}
+        />
         {tabs.map((item) => (
           <button
             key={item.id}
@@ -307,6 +329,7 @@ export default function TrayStatus() {
         ))}
       </div>
       <main
+        ref={panel}
         className="tray-content"
         id="tray-panel"
         role="tabpanel"
@@ -439,31 +462,32 @@ export default function TrayStatus() {
         ) : tab === "services" ? (
           <>
             <div className="tray-filter-row">
-              <div className="filter-tabs">
-                <button
-                  aria-pressed={filter === "all"}
-                  onClick={() => setView({ ...view, filter: "all" })}
-                >
-                  全部 {snapshot?.services.length ?? ""}
-                </button>
-                <button
-                  aria-pressed={filter === "enabled"}
-                  onClick={() => setView({ ...view, filter: "enabled" })}
-                >
-                  已启用 {snapshot ? enabledServices.length : ""}
-                </button>
-                <button
-                  aria-pressed={filter === "issue"}
-                  onClick={() => setView({ ...view, filter: "issue" })}
-                >
-                  异常 {snapshot ? issues.length : ""}
-                </button>
+              <div
+                className="filter-tabs"
+                role="group"
+                aria-label="连接服务筛选"
+              >
+                <SelectionIndicator
+                  selectedIndex={serviceFilters.findIndex(
+                    ([id]) => id === filter,
+                  )}
+                />
+                {serviceFilters.map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={filter === id}
+                    onClick={() => setView({ ...view, filter: id })}
+                  >
+                    {label} {snapshot ? serviceCounts[id] : ""}
+                  </button>
+                ))}
               </div>
               <span>
                 点击管理 <ArrowUpRight size={12} />
               </span>
             </div>
-            <section className="panel">
+            <section ref={serviceList} className="panel">
               {displayedServices.length ? (
                 displayedServices.map((service) => (
                   <ServiceRow

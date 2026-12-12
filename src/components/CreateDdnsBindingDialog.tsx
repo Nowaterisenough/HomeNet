@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Info, Plus } from "lucide-react";
 import EditorDrawer from "./EditorDrawer";
+import SelectionIndicator from "./SelectionIndicator";
 import DevicePicker from "./DevicePicker";
 import { invokeCommand } from "../lib/tauri";
 import type { DeviceDdnsConfig, LanDevice } from "../types";
@@ -119,7 +120,8 @@ export default function CreateDdnsBindingDialog({
         className="ddns-create-form"
         disabled={saving || Boolean(created)}
       >
-        <div className="filter-tabs" aria-label="设备添加方式">
+        <div className="filter-tabs" role="group" aria-label="设备添加方式">
+          <SelectionIndicator selectedIndex={manual ? 1 : 0} />
           <button
             type="button"
             aria-pressed={!manual}
