@@ -1,90 +1,33 @@
+use super::format_socket_endpoint;
 use crate::config::{add_log, ForwardRule};
 use tokio::io;
 use tokio::net::{TcpListener, TcpStream};
-use tokio_util::sync::CancellationToken;
+use tokio::task::JoinHandle;
 
-fn format_socket_endpoint(host: &str, port: u16, default_host: &str) -> String {
-    let normalized = if host.trim().is_empty() {
-        default_host
-    } else {
-        host.trim()
-    };
-    if normalized.contains(':') && !normalized.starts_with('[') {
-        format!("[{}]:{}", normalized, port)
-    } else {
-        format!("{}:{}", normalized, port)
-    }
-}
-
-/// Spawn a TCP forwarding accept loop for the given rule.
-///
-/// Returns a `CancellationToken` that can be used to shut down the listener.
-/// The accept loop runs in a separate tokio task.
-pub async fn spawn_forwarder(rule: &ForwardRule) -> Result<CancellationToken, String> {
-    let listen_addr = format_socket_endpoint(&rule.listen_addr, rule.listen_port, "::");
-
-    let listener = TcpListener::bind(&listen_addr)
-        .await
-        .map_err(|e| format!("端口 {} 绑定失败: {}", listen_addr, e))?;
-
-    let target_ip = rule.target_ip.clone();
-    let target_port = rule.target_port;
+pub async fn spawn_forwarder(rule: &ForwardRule) -> io::Result<JoinHandle<()>> {
+    let listen = format_socket_endpoint(&rule.listen_addr, rule.listen_port, "::");
+    let listener = TcpListener::bind(&listen).await?;
+    let target = format_socket_endpoint(&rule.target_ip, rule.target_port, "");
     let rule_id = rule.id.clone();
-    let rule_id_for_log = rule_id.clone();
-    let cancel = CancellationToken::new();
-    let cancel_clone = cancel.clone();
-
-    tokio::spawn(async move {
-        accept_loop(listener, &target_ip, target_port, &rule_id, cancel_clone).await;
-    });
-
-    add_log(
-        "info",
-        "转发",
-        &format!("转发规则 [{}] 正在监听 {}", rule_id_for_log, listen_addr),
-    );
-
-    Ok(cancel)
-}
-
-async fn accept_loop(
-    listener: TcpListener,
-    target_ip: &str,
-    target_port: u16,
-    rule_id: &str,
-    cancel: CancellationToken,
-) {
-    loop {
-        tokio::select! {
-            _ = cancel.cancelled() => {
-                add_log("info", "转发", &format!("转发规则 [{}] 监听已停止", rule_id));
-                return;
-            }
-            result = listener.accept() => {
-                match result {
-                    Ok((incoming, remote_addr)) => {
-                        add_log(
-                            "debug",
-                            "转发",
-                            &format!("转发规则 [{}] 收到来自 {} 的连接", rule_id, remote_addr),
-                        );
-                        let target = format_socket_endpoint(target_ip, target_port, "");
-                        let rid = rule_id.to_string();
-                        tokio::spawn(async move {
-                            relay(incoming, &target, &rid).await;
-                        });
-                    }
-                    Err(e) => {
-                        add_log(
-                            "error",
-                            "转发",
-                            &format!("转发规则 [{}] 接收连接失败：{}", rule_id, e),
-                        );
-                    }
+    Ok(tokio::spawn(async move {
+        loop {
+            match listener.accept().await {
+                Ok((incoming, _)) => {
+                    let target = target.clone();
+                    let id = rule_id.clone();
+                    tokio::spawn(async move { relay(incoming, &target, &id).await });
+                }
+                Err(error) => {
+                    add_log(
+                        "error",
+                        "转发",
+                        &format!("转发规则 [{rule_id}] 接收连接失败：{error}"),
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 }
             }
         }
-    }
+    }))
 }
 
 /// Bidirectional TCP relay between an incoming client and the target server.
@@ -110,21 +53,64 @@ async fn relay(mut incoming: TcpStream, target_addr: &str, rule_id: &str) {
         &format!("转发规则 [{}] 数据转发开始 → {}", rule_id, target_addr),
     );
 
-    let (mut from_in, mut to_target) = incoming.split();
-    let (mut from_target, mut to_in) = target.split();
-
-    tokio::select! {
-        r = io::copy(&mut from_in, &mut to_target) => {
-            if let Err(e) = r {
-                add_log("debug", "转发", &format!("转发规则 [{}] 客户端到目标转发异常：{}", rule_id, e));
-            }
-        }
-        r = io::copy(&mut from_target, &mut to_in) => {
-            if let Err(e) = r {
-                add_log("debug", "转发", &format!("转发规则 [{}] 目标到客户端转发异常：{}", rule_id, e));
-            }
-        }
+    // A half-close in one direction must still allow the peer to finish its reply.
+    if let Err(error) = io::copy_bidirectional(&mut incoming, &mut target).await {
+        add_log(
+            "debug",
+            "转发",
+            &format!("转发规则 [{rule_id}] 数据转发异常：{error}"),
+        );
     }
 
-    add_log("debug", "转发", &format!("转发规则 [{}] 数据转发结束", rule_id));
+    add_log(
+        "debug",
+        "转发",
+        &format!("转发规则 [{}] 数据转发结束", rule_id),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn forwards_distinct_request_and_reply_with_and_without_a_half_close() {
+        for half_close in [false, true] {
+            let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let target = backend.local_addr().unwrap().to_string();
+            let client = async {
+                let mut client = TcpStream::connect(proxy.local_addr().unwrap())
+                    .await
+                    .unwrap();
+                client.write_all(b"request").await.unwrap();
+                if half_close {
+                    client.shutdown().await.unwrap();
+                }
+                let mut reply = Vec::new();
+                client.read_to_end(&mut reply).await.unwrap();
+                assert_eq!(reply, vec![42; 65536]);
+            };
+            let forward = async {
+                let (incoming, _) = proxy.accept().await.unwrap();
+                relay(incoming, &target, "test").await;
+            };
+            let server = async {
+                let (mut server, _) = backend.accept().await.unwrap();
+                let mut request = [0; 7];
+                server.read_exact(&mut request).await.unwrap();
+                assert_eq!(&request, b"request");
+                if half_close {
+                    assert_eq!(server.read(&mut request).await.unwrap(), 0);
+                }
+                server.write_all(&vec![42; 65536]).await.unwrap();
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                tokio::join!(client, forward, server);
+            })
+            .await
+            .unwrap();
+        }
+    }
 }

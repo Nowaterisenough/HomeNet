@@ -1,196 +1,171 @@
+use super::format_socket_endpoint;
 use crate::config::{add_log, ForwardRule};
+use futures_util::{stream::FuturesUnordered, StreamExt};
 use std::collections::HashMap;
+use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::net::UdpSocket;
-use tokio::sync::Mutex;
-use tokio::time::{self, Duration};
-use tokio_util::sync::CancellationToken;
+use tokio::task::JoinHandle;
+use tokio::time::{self, Duration, Instant};
 
 const UDP_BUFFER_SIZE: usize = 65_535;
 const CLIENT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_CLIENTS: usize = 256;
 
 struct ClientRelay {
-    target_socket: Arc<UdpSocket>,
+    socket: Arc<UdpSocket>,
+    last_activity: Instant,
 }
 
-type ClientRelays = Arc<Mutex<HashMap<SocketAddr, ClientRelay>>>;
-
-fn format_socket_endpoint(host: &str, port: u16, default_host: &str) -> String {
-    let normalized = if host.trim().is_empty() {
-        default_host
-    } else {
-        host.trim()
-    };
-    if normalized.contains(':') && !normalized.starts_with('[') {
-        format!("[{}]:{}", normalized, port)
-    } else {
-        format!("{}:{}", normalized, port)
-    }
-}
-
-fn udp_bind_host_for_target(target_addr: &str) -> &'static str {
-    if target_addr.starts_with('[') {
+async fn connect_target(target: &str) -> io::Result<Arc<UdpSocket>> {
+    let bind = if target.starts_with('[') {
         "[::]:0"
     } else {
         "0.0.0.0:0"
-    }
+    };
+    let socket = UdpSocket::bind(bind).await?;
+    socket.connect(target).await?;
+    Ok(Arc::new(socket))
 }
 
-pub async fn spawn_forwarder(rule: &ForwardRule) -> Result<CancellationToken, String> {
-    let listen_addr = format_socket_endpoint(&rule.listen_addr, rule.listen_port, "::");
-    let socket = Arc::new(
-        UdpSocket::bind(&listen_addr)
-            .await
-            .map_err(|e| format!("UDP 端口 {} 绑定失败: {}", listen_addr, e))?,
-    );
+pub async fn spawn_forwarder(rule: &ForwardRule) -> io::Result<JoinHandle<()>> {
+    let listen = format_socket_endpoint(&rule.listen_addr, rule.listen_port, "::");
+    let socket = UdpSocket::bind(&listen).await?;
+    let target = format_socket_endpoint(&rule.target_ip, rule.target_port, "");
+    Ok(tokio::spawn(accept_loop(
+        socket,
+        target,
+        rule.id.clone(),
+        MAX_CLIENTS,
+        CLIENT_IDLE_TIMEOUT,
+    )))
+}
 
-    let target_addr = format_socket_endpoint(&rule.target_ip, rule.target_port, "");
-    let rule_id = rule.id.clone();
-    let rule_id_for_log = rule_id.clone();
-    let cancel = CancellationToken::new();
-    let cancel_clone = cancel.clone();
-
-    tokio::spawn(async move {
-        accept_loop(socket, target_addr, rule_id, cancel_clone).await;
-    });
-
-    add_log(
-        "info",
-        "转发",
-        &format!("UDP 转发规则 [{}] 正在监听 {}", rule_id_for_log, listen_addr),
-    );
-
-    Ok(cancel)
+// One pending readiness notification per mapping. No per-client receive buffer,
+// background task or shared map lock. Both directions extend the idle deadline.
+async fn wait_for_reply(
+    address: SocketAddr,
+    socket: Arc<UdpSocket>,
+    deadline: Instant,
+) -> (SocketAddr, Result<io::Result<()>, time::error::Elapsed>) {
+    (address, time::timeout_at(deadline, socket.readable()).await)
 }
 
 async fn accept_loop(
-    socket: Arc<UdpSocket>,
-    target_addr: String,
+    socket: UdpSocket,
+    target: String,
     rule_id: String,
-    cancel: CancellationToken,
+    limit: usize,
+    idle: Duration,
 ) {
-    let clients: ClientRelays = Arc::new(Mutex::new(HashMap::new()));
-    let mut buffer = vec![0_u8; UDP_BUFFER_SIZE];
-
+    let mut clients = HashMap::<SocketAddr, ClientRelay>::new();
+    let mut replies = FuturesUnordered::new();
+    let mut buffer = vec![0; UDP_BUFFER_SIZE];
+    let mut warn_at = Instant::now();
     loop {
         tokio::select! {
-            _ = cancel.cancelled() => {
-                add_log("info", "转发", &format!("UDP 转发规则 [{}] 监听已停止", rule_id));
-                return;
+            packet = socket.recv_from(&mut buffer) => {
+                let (size, address) = match packet {
+                    Ok(packet) => packet,
+                    Err(error) => {
+                        add_log("error", "转发", &format!("UDP [{rule_id}] 接收失败：{error}"));
+                        time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
+                };
+                if !clients.contains_key(&address) {
+                    if clients.len() >= limit {
+                        if Instant::now() >= warn_at {
+                            add_log("warn", "转发", &format!("UDP [{rule_id}] 已达 {limit} 个会话上限，暂不接收新客户端"));
+                            warn_at = Instant::now() + Duration::from_secs(60);
+                        }
+                        continue;
+                    }
+                    let target_socket = match connect_target(&target).await {
+                        Ok(socket) => socket,
+                        Err(error) => {
+                            add_log("error", "转发", &format!("UDP [{rule_id}] 创建通道失败：{error}"));
+                            continue;
+                        }
+                    };
+                    let now = Instant::now();
+                    replies.push(wait_for_reply(address, target_socket.clone(), now + idle));
+                    clients.insert(address, ClientRelay { socket: target_socket, last_activity: now });
+                }
+                let relay = clients.get_mut(&address).unwrap();
+                match relay.socket.send(&buffer[..size]).await {
+                    Ok(_) => relay.last_activity = Instant::now(),
+                    Err(error) => add_log("debug", "转发", &format!("UDP [{rule_id}] 发送失败：{error}")),
+                }
             }
-            result = socket.recv_from(&mut buffer) => {
-                match result {
-                    Ok((size, client_addr)) => {
-                        let target_socket = match get_or_create_target_socket(
-                            socket.clone(),
-                            clients.clone(),
-                            client_addr,
-                            &target_addr,
-                            &rule_id,
-                            cancel.clone(),
-                        ).await {
-                            Ok(socket) => socket,
-                            Err(e) => {
-                                add_log("error", "转发", &format!("UDP 转发规则 [{}] 创建目标通道失败：{}", rule_id, e));
-                                continue;
+            Some((address, ready)) = replies.next(), if !replies.is_empty() => {
+                let relay = clients.get_mut(&address).unwrap();
+                match ready {
+                    Err(_) if relay.last_activity.elapsed() < idle => {}
+                    Err(_) | Ok(Err(_)) => {
+                        clients.remove(&address);
+                        continue;
+                    }
+                    Ok(Ok(())) => match relay.socket.try_recv(&mut buffer) {
+                        Ok(size) => {
+                            relay.last_activity = Instant::now();
+                            if let Err(error) = socket.send_to(&buffer[..size], address).await {
+                                add_log("debug", "转发", &format!("UDP [{rule_id}] 回复失败：{error}"));
                             }
-                        };
-
-                        if let Err(e) = target_socket.send(&buffer[..size]).await {
-                            add_log("debug", "转发", &format!("UDP 转发规则 [{}] 客户端到目标转发异常：{}", rule_id, e));
                         }
-                    }
-                    Err(e) => {
-                        add_log("error", "转发", &format!("UDP 转发规则 [{}] 接收数据失败：{}", rule_id, e));
-                    }
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                        Err(error) => {
+                            add_log("debug", "转发", &format!("UDP [{rule_id}] 读取回复失败：{error}"));
+                            clients.remove(&address);
+                            continue;
+                        }
+                    },
                 }
+                replies.push(wait_for_reply(address, relay.socket.clone(), relay.last_activity + idle));
             }
         }
     }
 }
 
-async fn get_or_create_target_socket(
-    listen_socket: Arc<UdpSocket>,
-    clients: ClientRelays,
-    client_addr: SocketAddr,
-    target_addr: &str,
-    rule_id: &str,
-    cancel: CancellationToken,
-) -> Result<Arc<UdpSocket>, String> {
-    {
-        let clients_guard = clients.lock().await;
-        if let Some(relay) = clients_guard.get(&client_addr) {
-            return Ok(relay.target_socket.clone());
-        }
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let target_socket = Arc::new(
-        UdpSocket::bind(udp_bind_host_for_target(target_addr))
-            .await
-            .map_err(|e| format!("绑定本地 UDP 出口失败: {}", e))?,
-    );
-    target_socket
-        .connect(target_addr)
+    #[tokio::test]
+    async fn client_cap_preserves_existing_mappings_and_idle_slots_are_reclaimed() {
+        let bind = "127.0.0.1:0";
+        let backend = UdpSocket::bind(bind).await.unwrap();
+        let listener = UdpSocket::bind(bind).await.unwrap();
+        let endpoint = listener.local_addr().unwrap();
+        let first = UdpSocket::bind(bind).await.unwrap();
+        let second = UdpSocket::bind(bind).await.unwrap();
+        let task = tokio::spawn(accept_loop(
+            listener,
+            backend.local_addr().unwrap().to_string(),
+            "test".into(),
+            1,
+            Duration::from_millis(300),
+        ));
+        time::timeout(Duration::from_secs(5), async {
+            let mut buffer = vec![0; UDP_BUFFER_SIZE];
+            first.send_to(b"first", endpoint).await.unwrap();
+            let (_, peer) = backend.recv_from(&mut buffer).await.unwrap();
+            second.send_to(b"limited", endpoint).await.unwrap();
+            first.send_to(b"still active", endpoint).await.unwrap();
+            let (n, again) = backend.recv_from(&mut buffer).await.unwrap();
+            assert_eq!(peer, again);
+            assert_eq!(&buffer[..n], b"still active");
+            backend.send_to(&vec![7; 4096], peer).await.unwrap();
+            let n = first.recv(&mut buffer).await.unwrap();
+            assert_eq!(&buffer[..n], &[7; 4096]);
+            time::sleep(Duration::from_millis(450)).await;
+            second.send_to(b"admitted", endpoint).await.unwrap();
+            let (n, _) = backend.recv_from(&mut buffer).await.unwrap();
+            assert_eq!(&buffer[..n], b"admitted");
+        })
         .await
-        .map_err(|e| format!("连接目标 {} 失败: {}", target_addr, e))?;
-
-    let mut clients_guard = clients.lock().await;
-    if let Some(relay) = clients_guard.get(&client_addr) {
-        return Ok(relay.target_socket.clone());
-    }
-
-    clients_guard.insert(
-        client_addr,
-        ClientRelay {
-            target_socket: target_socket.clone(),
-        },
-    );
-    drop(clients_guard);
-
-    tokio::spawn(response_loop(
-        listen_socket,
-        clients,
-        client_addr,
-        target_socket.clone(),
-        rule_id.to_string(),
-        cancel,
-    ));
-
-    Ok(target_socket)
-}
-
-async fn response_loop(
-    listen_socket: Arc<UdpSocket>,
-    clients: ClientRelays,
-    client_addr: SocketAddr,
-    target_socket: Arc<UdpSocket>,
-    rule_id: String,
-    cancel: CancellationToken,
-) {
-    let mut buffer = vec![0_u8; UDP_BUFFER_SIZE];
-
-    loop {
-        tokio::select! {
-            _ = cancel.cancelled() => return,
-            result = time::timeout(CLIENT_IDLE_TIMEOUT, target_socket.recv(&mut buffer)) => {
-                match result {
-                    Ok(Ok(size)) => {
-                        if let Err(e) = listen_socket.send_to(&buffer[..size], client_addr).await {
-                            add_log("debug", "转发", &format!("UDP 转发规则 [{}] 目标到客户端转发异常：{}", rule_id, e));
-                        }
-                    }
-                    Ok(Err(e)) => {
-                        add_log("debug", "转发", &format!("UDP 转发规则 [{}] 目标读取异常：{}", rule_id, e));
-                        clients.lock().await.remove(&client_addr);
-                        return;
-                    }
-                    Err(_) => {
-                        clients.lock().await.remove(&client_addr);
-                        return;
-                    }
-                }
-            }
-        }
+        .unwrap();
+        task.abort();
     }
 }
