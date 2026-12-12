@@ -6,12 +6,14 @@ import {
   FolderOpen,
   KeyRound,
   Pencil,
+  RefreshCw,
   Settings2,
   ShieldCheck,
   Trash2,
   UserPlus,
   Users,
 } from "lucide-react";
+import PageHeading from "./PageHeading";
 import EditorDrawer from "./EditorDrawer";
 import { invokeCommand } from "../lib/tauri";
 import type {
@@ -364,6 +366,11 @@ export default function WebDavPanel({
 
   return (
     <>
+      <PageHeading title="文件服务" actions={
+        <button className="btn btn-secondary" disabled={loading || saving || toggling || testing} onClick={loadConfig}>
+          <RefreshCw size={14} className={loading ? "spinning" : ""} /> 刷新
+        </button>
+      } />
       {message && !settingsOpen ? (
         <p className={`status-message msg-${messageType}`} role="status">
           {message}

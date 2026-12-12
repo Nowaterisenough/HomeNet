@@ -7,7 +7,6 @@ import ReverseProxyPanel from "./components/ReverseProxyPanel";
 import RuntimeSettingsPanel from "./components/RuntimeSettingsPanel";
 import NetworkOverview from "./components/NetworkOverview";
 import SelectionIndicator from "./components/SelectionIndicator";
-import PageHeading from "./components/PageHeading";
 import {
   ArrowLeftRight,
   ArrowUp,
@@ -16,7 +15,6 @@ import {
   Minus,
   MonitorSmartphone,
   ScrollText,
-  RefreshCw,
   SlidersHorizontal,
   Square,
   Waypoints,
@@ -33,7 +31,7 @@ import {
   startCurrentWindowDrag,
   toggleMaximizeCurrentWindow,
 } from "./lib/tauri";
-import type { AppPage, AppUpdateResult, RuntimeStatus } from "./types";
+import type { AppPage, AppUpdateResult, RuntimeStatus, ServiceSummary } from "./types";
 import { formatUptime } from "./utils/presentation";
 import { useTheme } from "./hooks/useTheme";
 import { useWindowChrome } from "./hooks/useWindowChrome";
@@ -75,16 +73,19 @@ export default function App() {
   const [page, setPage] = useState<AppPage>("overview");
   const [theme, setTheme] = useTheme();
   const nativeMacChrome = useWindowChrome(theme);
-  const [refreshing, setRefreshing] = useState(false);
+  const [target, setTarget] = useState<ServiceSummary>();
+  function navigate(next: AppPage, service?: ServiceSummary) {
+    setTarget(service);
+    setPage(next);
+  }
   const [runtimeAvailable, setRuntimeAvailable] = useState(false);
   const [lastRefresh, setLastRefresh] = useState("");
   const inventory = useDeviceInventory(page === "overview" || page === "devices");
   const deviceSummary = {
     online: inventory.devices.filter((device) => device.online).length,
     total: inventory.devices.length,
-    available: inventory.devicesLoaded || inventory.configsLoaded,
+    available: inventory.devicesLoaded,
   };
-  const bindings = inventory.configsLoaded ? inventory.configs : null;
   const [autoStartEnabled, setAutoStartEnabled] = useState(false);
   const [autoStartSaving, setAutoStartSaving] = useState(false);
   const [autoUpdateCheckEnabled, setAutoUpdateCheckEnabled] = useState(false);
@@ -121,7 +122,7 @@ export default function App() {
     let unlisten: (() => void) | undefined;
     async function navigateFromTray() {
       const target = await invokeCommand<AppPage | null>("take_main_page");
-      if (!disposed && target) setPage(target);
+      if (!disposed && target) navigate(target);
     }
     void appWindow
       .listen("homenet:navigate", () => {
@@ -261,7 +262,7 @@ export default function App() {
     const update = updateToConfirm;
     if (!update || updateBusyRef.current) return;
     setUpdateToConfirm(null);
-    setPage("settings");
+    navigate("settings");
     await installAvailableUpdate(update);
   }
 
@@ -325,17 +326,6 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [autoUpdateCheckEnabled]);
 
-  async function refreshWorkspace() {
-    if (refreshing) return;
-    setRefreshing(true);
-    try {
-      await Promise.all([loadRuntimeStatus(), inventory.refresh()]);
-      notifyLogsChanged();
-    } finally {
-      setRefreshing(false);
-    }
-  }
-
   const isMac = /Mac/.test(navigator.platform);
   const windowControls = (
     <div className={`window-controls${isMac ? " window-controls-macos" : ""}`}>
@@ -372,25 +362,19 @@ export default function App() {
         status={statusData}
         available={runtimeAvailable}
         devices={deviceSummary}
-        bindings={bindings}
-        onNavigate={setPage}
+        onNavigate={navigate}
         onRefresh={async () => {
           await Promise.all([loadRuntimeStatus(), inventory.refresh()]);
         }}
       />
     ) : page === "devices" ? (
-      <DeviceDdnsPanel inventory={inventory} />
+      <DeviceDdnsPanel inventory={inventory} initialRecord={target?.record_key} />
     ) : page === "forward" ? (
-      <ForwardRulesPanel />
+      <ForwardRulesPanel initialRuleId={target?.id.replace(/^forward:/, "")} />
     ) : page === "proxy" ? (
-      <ReverseProxyPanel />
+      <ReverseProxyPanel initialRuleId={target?.id.replace(/^proxy:/, "")} />
     ) : page === "webdav" ? (
-      <>
-        <PageHeading
-          title="文件服务"
-        />
-        <WebDavPanel onOpenProxy={() => setPage("proxy")} />
-      </>
+      <WebDavPanel onOpenProxy={() => navigate("proxy")} />
     ) : page === "logs" ? (
       <LogPanel />
     ) : (
@@ -436,7 +420,7 @@ export default function App() {
               aria-label={item.title}
               title={item.title}
               aria-current={page === item.id ? "page" : undefined}
-              onClick={() => setPage(item.id)}
+              onClick={() => navigate(item.id)}
             >
               <item.icon size={16} />
               <span>{item.title}</span>
@@ -457,19 +441,10 @@ export default function App() {
           )}
           <button
             className="chrome-action"
-            aria-label="刷新状态"
-            title="刷新状态"
-            disabled={refreshing}
-            onClick={refreshWorkspace}
-          >
-            <RefreshCw size={16} className={refreshing ? "spinning" : ""} />
-          </button>
-          <button
-            className="chrome-action"
             aria-label="偏好设置"
             title="偏好设置"
             aria-current={page === "settings" ? "page" : undefined}
-            onClick={() => setPage("settings")}
+            onClick={() => navigate("settings")}
           >
             <SlidersHorizontal size={17} />
           </button>
@@ -484,7 +459,7 @@ export default function App() {
           <span
             className={`status-dot ${runtimeAvailable ? "" : "is-muted"}`}
           />
-          {runtimeAvailable ? "服务运行中" : "服务未连接"}
+          {runtimeAvailable ? "本机服务已连接" : "本机服务未连接"}
           {lastRefresh ? ` · 最近刷新 ${lastRefresh}` : ""}
         </span>
         <span role="status" title={runtimeError} className="runtime-error">

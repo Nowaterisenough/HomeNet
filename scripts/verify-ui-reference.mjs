@@ -109,7 +109,7 @@ const requiredChecks = [
   ["src/components/EditorDrawer.tsx", 'aria-modal="true"'],
   [
     "src/components/NetworkOverview.tsx",
-    'invokeCommand<WebDavConfigView>("get_webdav_config")',
+    'invokeCommand<ServiceOverview>("get_service_overview")',
   ],
   ["src/lib/tauri.ts", "currentTauriWindow"],
   ["src/styles/global.css", "--titlebar-height"],
@@ -201,7 +201,7 @@ for (const [file, needle] of requiredChecks) {
   if (
     !content
       .replace(/\s+/g, "")
-      .replace(/,\)/g, ")")
+      .replace(/,(?=[)}])/g, "")
       .includes(needle.replace(/\s+/g, ""))
   ) {
     missing.push(`${file}: ${needle}`);

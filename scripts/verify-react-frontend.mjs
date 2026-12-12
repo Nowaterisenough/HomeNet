@@ -52,7 +52,9 @@ const checks = [
   ["src-tauri/src/commands.rs", "scan_lan_devices_with_hints"],
   ["src/App.tsx", '<Waypoints size={21} aria-hidden="true" />'],
   ["src/components/TrayStatus.tsx", '<Waypoints size={22} />'],
-  ["src/components/NetworkOverview.tsx", "<Waypoints />"],
+  ["src/components/NetworkOverview.tsx", "待处理"],
+  ["src/components/NetworkOverview.tsx", 'invokeCommand<ServiceOverview>("get_service_overview")'],
+  ["src-tauri/src/lib.rs", "status_snapshot::get_service_overview"],
   ["src/components/RuleList.tsx", "异常"],
   ["src/components/RuleList.tsx", "ConfirmAction"],
   ["src/components/DeviceDdnsPanel.tsx", "device-status-icons"],
@@ -103,7 +105,7 @@ for (const [file, needle] of checks) {
   if (
     !content
       .replace(/\s+/g, "")
-      .replace(/,\)/g, ")")
+      .replace(/,(?=[)}])/g, "")
       .includes(needle.replace(/\s+/g, ""))
   ) {
     missing.push(`${file}: ${needle}`);

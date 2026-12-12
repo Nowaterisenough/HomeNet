@@ -8,6 +8,7 @@ import {
   serviceIssues,
 } from "../src/utils/serviceHealth.ts";
 import { filterLogs, logText } from "../src/utils/logs.ts";
+import { formatSyncTime } from "../src/utils/time.ts";
 
 const now = Date.parse("2026-12-12T00:00:00Z");
 const forward = {
@@ -140,4 +141,18 @@ test("log search combines severity, module and keywords, preserving copy order",
     logText(row),
     "2026-12-02 12:00:00 [ERROR] [转发] NAS 端口 8124 冲突",
   );
+});
+
+test("an old sync is distinguishable from today's sync in local time", () => {
+  const today = new Date(2026, 11, 12, 12);
+  assert.equal(formatSyncTime("2026-12-12 11:20:31", "-", today), "11:20:31");
+  assert.equal(
+    formatSyncTime("2026-12-10 23:51:02", "-", today),
+    "12 月 10 日 23:51",
+  );
+  assert.equal(
+    formatSyncTime("2025-12-10 23:51:02", "-", today),
+    "2025-12-10 23:51",
+  );
+  assert.equal(formatSyncTime("", "暂无", today), "暂无");
 });

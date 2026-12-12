@@ -1,9 +1,8 @@
 import { ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Cloud,
-  CloudOff,
   ChevronLeft,
   ChevronRight,
+  Cloud,
   Globe,
   Monitor,
   Info,
@@ -18,6 +17,8 @@ import {
   Zap,
 } from "lucide-react";
 import EditorDrawer from "./EditorDrawer";
+import ConfirmAction from "./ConfirmAction";
+import { ddnsIssue } from "../utils/serviceHealth";
 import PageHeading from "./PageHeading";
 import CreateDdnsBindingDialog from "./CreateDdnsBindingDialog";
 import {
@@ -48,6 +49,7 @@ import {
 
 interface DeviceDdnsPanelProps {
   inventory: DeviceInventory;
+  initialRecord?: [string, string, string];
   className?: string;
 }
 
@@ -116,13 +118,20 @@ function configuredDomain(config: DeviceDdnsConfig | null): string {
 }
 
 function mapDdnsDevice(
-  { device, configs: boundConfigs, online }: ReturnType<typeof ddnsDeviceEntries>[number],
+  {
+    device,
+    configs: boundConfigs,
+    online,
+  }: ReturnType<typeof ddnsDeviceEntries>[number],
   index: number,
   preferredBindingKey = "",
 ): DeviceRow {
   const config =
     boundConfigs.find(
       (config) => ddnsBindingKey(config) === preferredBindingKey,
+    ) ??
+    boundConfigs.find(
+      (item) => item.enabled && ddnsIssue(item.last_result)?.tone === "error",
     ) ??
     boundConfigs[0] ??
     null;
@@ -207,6 +216,7 @@ function buildDraft(
 
 export default function DeviceDdnsPanel({
   inventory,
+  initialRecord,
   className = "",
 }: DeviceDdnsPanelProps) {
   const devices = inventory.devices;
@@ -215,7 +225,13 @@ export default function DeviceDdnsPanel({
     [inventory.configs],
   );
   const [selectedId, setSelectedId] = useState("");
-  const [selectedBindingKey, setSelectedBindingKey] = useState("");
+  const pendingRecord = useRef(
+    initialRecord ? JSON.stringify(initialRecord) : "",
+  );
+  const [selectedBindingKey, setSelectedBindingKey] = useState(
+    pendingRecord.current,
+  );
+  const [removal, setRemoval] = useState<DeviceRow | null>(null);
   const [editingRecordKey, setEditingRecordKey] = useState<ReturnType<
     typeof ddnsRecordKey
   > | null>(null);
@@ -265,6 +281,12 @@ export default function DeviceDdnsPanel({
       ].some((value) => value.toLowerCase().includes(query)),
     );
   }, [rows, searchQuery]);
+  const pageCount = Math.max(1, Math.ceil(filteredDevices.length / 6));
+  const currentPage = Math.min(page, pageCount - 1);
+  const visibleDevices = filteredDevices.slice(
+    currentPage * 6,
+    currentPage * 6 + 6,
+  );
   const availableIpOptions = useMemo(() => {
     if (!selectedRow || !draft) return [];
     return availableIpsForRecordType(
@@ -272,7 +294,8 @@ export default function DeviceDdnsPanel({
       recordTypeForConfig(draft),
     );
   }, [draft, selectedRow]);
-  const bindingIp = selectedRow && currentIpForConfig(selectedRow.config, selectedRow.raw);
+  const bindingIp =
+    selectedRow && currentIpForConfig(selectedRow.config, selectedRow.raw);
   const draftIp = selectedRow && currentIpForConfig(draft, selectedRow.raw);
   const selectedIpv6Candidate = useMemo(() => {
     if (!draft || recordTypeForConfig(draft) !== "AAAA") return "";
@@ -312,9 +335,28 @@ export default function DeviceDdnsPanel({
 
   useEffect(() => {
     const selection = selectionRef.current;
+    if (pendingRecord.current && configs.length) {
+      const index = rows.findIndex((row) =>
+        row.configs.some(
+          (config) => ddnsBindingKey(config) === pendingRecord.current,
+        ),
+      );
+      pendingRecord.current = "";
+      if (index !== -1) {
+        const match = rows[index];
+        setPage(Math.floor(index / 6));
+        setSelectedId(match.id);
+        setDraft(buildDraft(match, configs));
+        return;
+      }
+    }
     const current = rows.find((row) => row.id === selection.selectedId);
     const next =
-      current ?? rows.find((row) => row.configured) ?? rows[0] ?? null;
+      selection.configDialogOpen && current
+        ? current
+        : (visibleDevices.find((row) => row.id === selection.selectedId) ??
+          visibleDevices[0] ??
+          null);
     setSelectedId(next?.id ?? "");
     if (!selection.configDialogOpen) {
       setSelectedBindingKey(next?.config ? ddnsBindingKey(next.config) : "");
@@ -324,7 +366,7 @@ export default function DeviceDdnsPanel({
       setEditingRecordKey(null);
       setDraft(next ? buildDraft(next, configs) : null);
     }
-  }, [rows, configs]);
+  }, [rows, configs, currentPage, searchQuery]);
 
   function selectRow(row: DeviceRow) {
     setSelectedId(row.id);
@@ -362,8 +404,7 @@ export default function DeviceDdnsPanel({
     if (!selectedRow || !draft) return "请选择要配置的 DDNS 设备";
     if (!selectedRow.raw.mac.trim()) return "绑定设备必须有 MAC 地址";
     if (requireEnabled && !draft.enabled) return "请先启用同步";
-    if (requireEnabled && !draftIp)
-      return "设备离线，等待上线后再同步";
+    if (requireEnabled && !draftIp) return "设备离线，等待上线后再同步";
     if (!draft.access_key_id.trim() || !draft.access_key_secret.trim()) {
       return "请填写完整的 AccessKey ID 和 Secret";
     }
@@ -584,12 +625,6 @@ export default function DeviceDdnsPanel({
     window.setTimeout(() => setStatusMessage(""), 4200);
   }
 
-  const pageCount = Math.max(1, Math.ceil(filteredDevices.length / 6));
-  const currentPage = Math.min(page, pageCount - 1);
-  const visibleDevices = filteredDevices.slice(
-    currentPage * 6,
-    currentPage * 6 + 6,
-  );
   const selectedStatus = !selectedRow?.configured
     ? "未绑定"
     : !selectedRow.config?.enabled
@@ -607,6 +642,15 @@ export default function DeviceDdnsPanel({
         actions={
           <>
             <button
+              className="btn btn-secondary"
+              type="button"
+              disabled={loading || mutating || syncing}
+              onClick={() => loadDevices()}
+            >
+              <RefreshCw size={15} className={loading ? "spinning" : ""} />
+              扫描设备
+            </button>
+            <button
               className="btn btn-primary"
               type="button"
               disabled={mutating || syncing}
@@ -617,15 +661,6 @@ export default function DeviceDdnsPanel({
             >
               <Plus size={15} />
               新增绑定
-            </button>
-            <button
-              className="btn btn-secondary"
-              type="button"
-              disabled={loading || mutating || syncing}
-              onClick={() => loadDevices()}
-            >
-              <RefreshCw size={15} className={loading ? "spinning" : ""} />
-              刷新状态
             </button>
           </>
         }
@@ -640,330 +675,367 @@ export default function DeviceDdnsPanel({
           {statusMessage}
         </p>
       ) : null}
-      <div className="device-layout">
-        <div className="device-list-column">
-          <label className="search-box">
-            <Search size={16} />
-            <input
-              aria-label="搜索 DDNS 设备"
-              type="search"
-              placeholder="搜索 DDNS 设备、IP、域名或 MAC"
-              value={searchQuery}
-              onChange={(event) => {
-                setSearchQuery(event.target.value);
-                setPage(0);
-              }}
-            />
-          </label>
-          <section className="panel devices-list-panel">
-            <header className="panel-header">
-              <h2>
-                DDNS 设备 <small>{rows.length}</small>
-              </h2>
-              <span className="text-muted">
-                {rows.filter((row) => row.online).length} 在线 ·{" "}
-                {rows.filter((row) => !row.online).length} 离线
-              </span>
-            </header>
-            <div className="device-list">
-              {!visibleDevices.length ? (
-                <div className="empty-state">
-                  {loading && !inventory.configsLoaded
-                    ? "正在读取 DDNS 绑定"
-                    : inventory.configError && !inventory.configsLoaded
-                      ? "暂时无法读取 DDNS 设备，请重试"
-                      : searchQuery
-                        ? "没有匹配的 DDNS 设备"
-                        : "暂无 DDNS 设备，点击「新增绑定」添加"}
-                </div>
-              ) : (
-                visibleDevices.map((device) => (
-                  <button
-                    type="button"
-                    key={device.id}
-                    className={`device-list-row ${selectedId === device.id ? "is-selected" : ""}`}
-                    aria-pressed={selectedId === device.id}
-                    disabled={mutating || syncing}
-                    onClick={() => selectRow(device)}
-                  >
-                    <span className="device-avatar">
-                      <Monitor size={20} />
-                    </span>
-                    <span className="device-list-copy">
-                      <strong>{device.name}</strong>
-                      <small className="mono">
-                        {device.boundIp || "暂无已同步地址"}
-                        {device.boundIp && !device.online ? "（上次地址）" : ""}
-                      </small>
-                    </span>
-                    <span className="device-status-icons">
-                      <span
-                        className={`state-label ${device.online ? "tone-success" : "tone-neutral"}`}
-                      >
-                        {device.online ? (
-                          <Wifi size={13} />
-                        ) : (
-                          <WifiOff size={13} />
-                        )}
-                        {device.online ? "在线" : "离线"}
-                      </span>
-                      <span
-                        className={`badge ${device.enabled ? "" : "badge-neutral"}`}
-                      >
-                        {device.configured ? (
-                          <Cloud size={12} />
-                        ) : (
-                          <CloudOff size={12} />
-                        )}
-                        {device.configs.length > 1
-                          ? `DDNS ${device.configs.length} 条`
-                          : device.enabled
-                            ? "DDNS 已启用"
-                            : device.configured
-                              ? "DDNS 已停用"
-                              : "未绑定"}
-                      </span>
-                    </span>
-                  </button>
-                ))
-              )}
-            </div>
-            <footer className="list-footer">
-              <span>
-                {loading
-                  ? lastScan
-                    ? "后台刷新中，显示上次结果"
-                    : "正在更新设备状态"
-                  : lastScan
-                    ? `状态更新于 ${lastScan} · 每 60 秒刷新`
-                    : "等待状态更新"}
-              </span>
-              <div className="toolbar">
-                <span>
-                  {currentPage + 1} / {pageCount}
-                </span>
-                <button
-                  className="icon-action"
-                  type="button"
-                  aria-label="上一页设备"
-                  disabled={currentPage === 0}
-                  onClick={() => setPage(currentPage - 1)}
-                >
-                  <ChevronLeft size={15} />
-                </button>
-                <button
-                  className="icon-action"
-                  type="button"
-                  aria-label="下一页设备"
-                  disabled={currentPage === pageCount - 1}
-                  onClick={() => setPage(currentPage + 1)}
-                >
-                  <ChevronRight size={15} />
-                </button>
-              </div>
-            </footer>
-          </section>
-        </div>
-        <section className="panel device-detail" aria-label="所选设备详情">
-          {selectedRow ? (
-            <>
-              <header className="device-detail-header">
-                <span className="device-avatar">
-                  <Monitor size={23} />
-                </span>
-                <div>
-                  <h2>{selectedRow.name}</h2>
-                  <p>
-                    最后发现：
-                    {formatSyncTime(selectedRow.raw.last_seen, "暂无")}
-                  </p>
-                </div>
-                <span
-                  className={`state-label ${selectedRow.online ? "tone-success" : "tone-neutral"}`}
-                >
-                  <span className="status-dot" />
-                  {selectedRow.online ? "在线" : "离线"}
+      {!rows.length && inventory.configsLoaded && !inventory.configError ? (
+        <section className="panel no-bindings">
+          <Cloud size={28} />
+          <h2>还没有 DDNS 绑定</h2>
+          <p>选择局域网设备或手动填写 MAC 地址，就能为设备绑定域名。</p>
+        </section>
+      ) : (
+        <div className="device-layout">
+          <div className="device-list-column">
+            <label className="search-box">
+              <Search size={16} />
+              <input
+                aria-label="搜索 DDNS 设备"
+                type="search"
+                placeholder="搜索 DDNS 设备、IP、域名或 MAC"
+                value={searchQuery}
+                onChange={(event) => {
+                  setSearchQuery(event.target.value);
+                  setPage(0);
+                }}
+              />
+            </label>
+            <section className="panel devices-list-panel">
+              <header className="panel-header">
+                <h2>
+                  DDNS 设备 <small>{rows.length}</small>
+                </h2>
+                <span className="text-muted">
+                  {rows.filter((row) => row.online).length} 在线 ·{" "}
+                  {rows.filter((row) => !row.online).length} 离线
                 </span>
               </header>
-              <div className="device-detail-body">
-                <div className="detail-section-heading">
-                  <h3>网络信息</h3>
-                  {selectedRow.online && selectedRow.raw.global_ipv6.length > 0 ? (
-                    <span className="badge">公网 IPv6</span>
-                  ) : (
-                    <span className="badge badge-neutral">
-                      {selectedRow.online ? "无公网 IPv6" : "离线 · 上次地址"}
-                    </span>
-                  )}
-                </div>
-                <dl className="detail-list">
-                  <div>
-                    <dt>IPv4 地址</dt>
-                    <dd className="mono">
-                      {selectedRow.raw.ipv4.join(" / ") || "--"}
-                    </dd>
+              <div className="device-list">
+                {!visibleDevices.length ? (
+                  <div className="empty-state">
+                    {loading && !inventory.configsLoaded
+                      ? "正在读取 DDNS 绑定"
+                      : inventory.configError && !inventory.configsLoaded
+                        ? "暂时无法读取 DDNS 设备，请重试"
+                        : searchQuery
+                          ? "没有匹配的 DDNS 设备"
+                          : "暂无 DDNS 设备，点击「新增绑定」添加"}
                   </div>
-                  <div>
-                    <dt>IPv6 地址</dt>
-                    <dd className="mono">
-                      {uniqueStrings([
-                        ...selectedRow.raw.global_ipv6,
-                        ...selectedRow.raw.ipv6,
-                      ]).map((ip) => (
-                        <span className="ip-line" key={ip}>
-                          {ip}
-                        </span>
-                      ))}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>MAC 地址</dt>
-                    <dd className="mono">{selectedRow.mac}</dd>
-                  </div>
-                </dl>
-                {selectedRow.raw.source === "icmp-reply" &&
-                !selectedRow.raw.mac ? (
-                  <p className="form-note">
-                    <Info size={15} />
-                    <span>
-                      {selectedRow.online
-                        ? "已通过网络回包确认在线。"
-                        : "此前通过网络回包发现，当前未收到响应。"}
-                      系统未提供 MAC，暂按 IP
-                      显示；为避免地址变化后误绑，不能仅凭此 IP 自动绑定 DDNS。
-                    </span>
-                  </p>
-                ) : null}
-                <div className="detail-separator" />
-                <div className="detail-section-heading">
-                  <h3>DDNS 绑定</h3>
-                  {selectedRow.configs.length > 1 ? (
-                    <select
-                      className="ddns-binding-select"
-                      aria-label="选择 DDNS 绑定"
-                      disabled={mutating || syncing}
-                      value={
-                        selectedRow.config
-                          ? ddnsBindingKey(selectedRow.config)
-                          : ""
-                      }
-                      onChange={(event) =>
-                        setSelectedBindingKey(event.target.value)
-                      }
-                    >
-                      {selectedRow.configs.map((config) => (
-                        <option
-                          key={ddnsBindingKey(config)}
-                          value={ddnsBindingKey(config)}
-                        >
-                          {configuredDomain(config)} · {config.record_type}
-                        </option>
-                      ))}
-                    </select>
-                  ) : null}
-                  <span
-                    className={`badge ${selectedRow.config?.enabled ? "" : "badge-neutral"}`}
-                  >
-                    {selectedRow.config?.enabled
-                      ? "已启用"
-                      : selectedRow.configured
-                        ? "已停用"
-                        : "未绑定"}
-                  </span>
-                </div>
-                {selectedRow.config ? (
-                  <>
-                    <div className="binding-preview">
-                      <strong>
-                        <Globe size={16} />
-                        {selectedRow.domain}
-                      </strong>
-                      <p className="mono">
-                        {recordTypeForConfig(selectedRow.config)} ·{" "}
-                        {selectedRow.boundIp || "暂无已同步地址"}
-                        {selectedRow.boundIp && !bindingIp ? "（上次地址）" : ""}
-                      </p>
-                    </div>
-                    <dl className="detail-list">
-                      <div>
-                        <dt>服务商</dt>
-                        <dd>阿里云 DNS</dd>
-                      </div>
-                      <div>
-                        <dt>同步策略</dt>
-                        <dd>
-                          每 {selectedRow.config.interval_minutes} 分钟 · TTL{" "}
-                          {selectedRow.config.ttl} 秒
-                        </dd>
-                      </div>
-                      <div>
-                        <dt>最近同步</dt>
-                        <dd className="mono">{selectedRow.lastSync}</dd>
-                      </div>
-                      <div>
-                        <dt>同步结果</dt>
-                        <dd className={`tone-${statusTone(selectedStatus)}`}>
-                          {selectedStatus}
-                        </dd>
-                      </div>
-                    </dl>
-                  </>
                 ) : (
-                  <div className="binding-preview">
-                    <strong>为这台设备绑定一个域名</strong>
-                    <p>自动将 A / AAAA 记录更新到所选设备地址。</p>
-                  </div>
+                  visibleDevices.map((device) => (
+                    <button
+                      type="button"
+                      key={device.id}
+                      className={`device-list-row ${selectedId === device.id ? "is-selected" : ""}`}
+                      aria-pressed={selectedId === device.id}
+                      disabled={mutating || syncing}
+                      onClick={() => selectRow(device)}
+                    >
+                      <span className="device-avatar">
+                        <Monitor size={20} />
+                      </span>
+                      <span className="device-list-copy">
+                        <strong title={device.name}>{device.name}</strong>
+                        <small
+                          title={device.configs
+                            .map(configuredDomain)
+                            .join("、")}
+                        >
+                          {device.domain}
+                        </small>
+                      </span>
+                      <span className="device-status-icons">
+                        {!device.online ? (
+                          <span className="state-label tone-neutral">
+                            <WifiOff size={13} />
+                            离线
+                          </span>
+                        ) : !device.enabled ? (
+                          <span className="badge badge-neutral">已停用</span>
+                        ) : device.configs.some(
+                            (config) =>
+                              config.enabled &&
+                              ddnsIssue(config.last_result)?.tone === "error",
+                          ) ? (
+                          <span className="state-label tone-error">
+                            同步失败
+                          </span>
+                        ) : device.configs.length > 1 ? (
+                          <span className="badge">
+                            {device.configs.length} 条
+                          </span>
+                        ) : (
+                          <span className="state-label tone-success">
+                            <Wifi size={13} />
+                            在线
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  ))
                 )}
               </div>
-              <footer className="device-detail-footer">
-                <button
-                  className="text-button danger-text"
-                  disabled={!selectedRow.configured || mutating || syncing}
-                  onClick={() => unbindDevice(selectedRow)}
-                >
-                  <Trash2 size={14} />
-                  解除绑定
-                </button>
+              <footer className="list-footer">
+                <span title="每 60 秒自动扫描设备">
+                  {loading
+                    ? lastScan
+                      ? "后台刷新中，显示上次结果"
+                      : "正在更新设备状态"
+                    : lastScan
+                      ? `${lastScan} 更新`
+                      : "等待状态更新"}
+                </span>
                 <div className="toolbar">
-                  {selectedRow.config?.enabled ? (
-                    <button
-                      className="btn btn-secondary"
-                      disabled={mutating || syncing || !bindingIp}
-                      title={
-                        !bindingIp
-                          ? "设备离线，等待上线后再同步"
-                          : undefined
-                      }
-                      onClick={syncNow}
-                    >
-                      <RefreshCw
-                        size={14}
-                        className={syncing ? "spinning" : ""}
-                      />
-                      立即同步
-                    </button>
-                  ) : null}
+                  <span>
+                    {currentPage + 1} / {pageCount}
+                  </span>
                   <button
-                    className="btn btn-primary"
-                    disabled={mutating || syncing}
-                    onClick={() => openConfigDialog(selectedRow)}
+                    className="icon-action"
+                    type="button"
+                    aria-label="上一页设备"
+                    disabled={currentPage === 0}
+                    onClick={() => setPage(currentPage - 1)}
                   >
-                    <Pencil size={14} />
-                    {selectedRow.configured ? "编辑绑定" : "配置绑定"}
+                    <ChevronLeft size={15} />
+                  </button>
+                  <button
+                    className="icon-action"
+                    type="button"
+                    aria-label="下一页设备"
+                    disabled={currentPage === pageCount - 1}
+                    onClick={() => setPage(currentPage + 1)}
+                  >
+                    <ChevronRight size={15} />
                   </button>
                 </div>
               </footer>
-            </>
-          ) : (
-            <div className="empty-state">
-              {rows.length
-                ? "选择 DDNS 设备以查看网络信息和绑定"
-                : "添加 DDNS 绑定后，在这里查看设备详情"}
-            </div>
-          )}
-        </section>
-      </div>
-
+            </section>
+          </div>
+          <section className="panel device-detail" aria-label="所选设备详情">
+            {selectedRow ? (
+              <>
+                <header className="device-detail-header">
+                  <span className="device-avatar">
+                    <Monitor size={23} />
+                  </span>
+                  <div>
+                    <h2 title={selectedRow.name}>{selectedRow.name}</h2>
+                    <p>
+                      最后发现：
+                      {formatSyncTime(selectedRow.raw.last_seen, "暂无")}
+                    </p>
+                  </div>
+                  <span
+                    className={`state-label ${selectedRow.online ? "tone-success" : "tone-neutral"}`}
+                  >
+                    <span className="status-dot" />
+                    {selectedRow.online ? "在线" : "离线"}
+                  </span>
+                </header>
+                <div className="device-detail-body">
+                  <div className="detail-section-heading">
+                    <h3>网络信息</h3>
+                    {selectedRow.online &&
+                    selectedRow.raw.global_ipv6.length > 0 ? (
+                      <span className="badge">公网 IPv6</span>
+                    ) : (
+                      <span className="badge badge-neutral">
+                        {selectedRow.online ? "无公网 IPv6" : "离线 · 上次地址"}
+                      </span>
+                    )}
+                  </div>
+                  <dl className="detail-list">
+                    <div>
+                      <dt>IPv4 地址</dt>
+                      <dd className="mono">
+                        {selectedRow.raw.ipv4.join(" / ") || "--"}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>IPv6 地址</dt>
+                      <dd className="mono">
+                        {!selectedRow.raw.global_ipv6.length &&
+                          !selectedRow.raw.ipv6.length &&
+                          "--"}
+                        {uniqueStrings([
+                          ...selectedRow.raw.global_ipv6,
+                          ...selectedRow.raw.ipv6,
+                        ]).map((ip) => (
+                          <span className="ip-line" key={ip}>
+                            {ip}
+                          </span>
+                        ))}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>MAC 地址</dt>
+                      <dd className="mono">{selectedRow.mac}</dd>
+                    </div>
+                  </dl>
+                  {selectedRow.raw.source === "icmp-reply" &&
+                  !selectedRow.raw.mac ? (
+                    <p className="form-note">
+                      <Info size={15} />
+                      <span>
+                        {selectedRow.online
+                          ? "已通过网络回包确认在线。"
+                          : "此前通过网络回包发现，当前未收到响应。"}
+                        系统未提供 MAC，暂按 IP
+                        显示；为避免地址变化后误绑，不能仅凭此 IP 自动绑定
+                        DDNS。
+                      </span>
+                    </p>
+                  ) : null}
+                  <div className="detail-separator" />
+                  <div className="detail-section-heading">
+                    <h3>DDNS 绑定</h3>
+                    {selectedRow.configs.length > 1 ? (
+                      <select
+                        className="ddns-binding-select"
+                        aria-label="选择 DDNS 绑定"
+                        disabled={mutating || syncing}
+                        value={
+                          selectedRow.config
+                            ? ddnsBindingKey(selectedRow.config)
+                            : ""
+                        }
+                        onChange={(event) =>
+                          setSelectedBindingKey(event.target.value)
+                        }
+                      >
+                        {selectedRow.configs.map((config) => (
+                          <option
+                            key={ddnsBindingKey(config)}
+                            value={ddnsBindingKey(config)}
+                          >
+                            {configuredDomain(config)} · {config.record_type}
+                          </option>
+                        ))}
+                      </select>
+                    ) : null}
+                    <span
+                      className={`badge ${selectedRow.config?.enabled ? "" : "badge-neutral"}`}
+                    >
+                      {selectedRow.config?.enabled
+                        ? "已启用"
+                        : selectedRow.configured
+                          ? "已停用"
+                          : "未绑定"}
+                    </span>
+                  </div>
+                  {selectedRow.config ? (
+                    <>
+                      <div className="binding-preview">
+                        {selectedRow.configs.length === 1 && (
+                          <strong>
+                            <Globe size={15} />
+                            {selectedRow.domain}
+                          </strong>
+                        )}
+                        <p className="mono">
+                          {recordTypeForConfig(selectedRow.config)} ·{" "}
+                          {selectedRow.boundIp || "暂无已同步地址"}
+                          {selectedRow.boundIp && !bindingIp
+                            ? "（上次地址）"
+                            : ""}
+                        </p>
+                      </div>
+                      <dl className="detail-list">
+                        <div>
+                          <dt>服务商</dt>
+                          <dd>阿里云 DNS</dd>
+                        </div>
+                        <div>
+                          <dt>同步策略</dt>
+                          <dd>
+                            每 {selectedRow.config.interval_minutes} 分钟 · TTL{" "}
+                            {selectedRow.config.ttl} 秒
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>最近同步</dt>
+                          <dd title={selectedRow.config.last_update_time}>
+                            {selectedRow.lastSync}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>同步结果</dt>
+                          <dd
+                            title={selectedStatus}
+                            className={`tone-${ddnsIssue(selectedStatus)?.tone || statusTone(selectedStatus)}`}
+                          >
+                            {selectedStatus.startsWith("无需更新")
+                              ? "已与服务商记录一致"
+                              : selectedStatus}
+                          </dd>
+                        </div>
+                      </dl>
+                    </>
+                  ) : (
+                    <div className="binding-preview">
+                      <strong>为这台设备绑定一个域名</strong>
+                      <p>自动将 A / AAAA 记录更新到所选设备地址。</p>
+                    </div>
+                  )}
+                </div>
+                <footer className="device-detail-footer">
+                  <button
+                    className="text-button danger-text"
+                    disabled={!selectedRow.configured || mutating || syncing}
+                    onClick={() => setRemoval(selectedRow)}
+                  >
+                    <Trash2 size={14} />
+                    解除绑定
+                  </button>
+                  <div className="toolbar">
+                    {selectedRow.config?.enabled ? (
+                      <button
+                        className="btn btn-secondary"
+                        disabled={mutating || syncing || !bindingIp}
+                        title={
+                          !bindingIp ? "设备离线，等待上线后再同步" : undefined
+                        }
+                        onClick={syncNow}
+                      >
+                        <RefreshCw
+                          size={14}
+                          className={syncing ? "spinning" : ""}
+                        />
+                        立即同步
+                      </button>
+                    ) : null}
+                    <button
+                      className="btn btn-primary"
+                      disabled={mutating || syncing}
+                      onClick={() => openConfigDialog(selectedRow)}
+                    >
+                      <Pencil size={14} />
+                      {selectedRow.configured ? "编辑绑定" : "配置绑定"}
+                    </button>
+                  </div>
+                </footer>
+              </>
+            ) : (
+              <div className="empty-state">
+                {rows.length
+                  ? searchQuery
+                    ? "没有匹配的设备，请调整搜索条件"
+                    : "选择 DDNS 设备以查看网络信息和绑定"
+                  : "添加 DDNS 绑定后，在这里查看设备详情"}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+      {removal?.config && (
+        <ConfirmAction
+          title="解除 DDNS 绑定？"
+          action="确认解除"
+          detail={`将停止为「${removal.name}」同步 ${removal.domain}（${removal.config.record_type}）。服务商已有的 DNS 记录会保留。`}
+          onCancel={() => setRemoval(null)}
+          onConfirm={() => {
+            setRemoval(null);
+            void unbindDevice(removal);
+          }}
+        />
+      )}
       {createDialogOpen ? (
         <CreateDdnsBindingDialog
           devices={devices}
@@ -989,9 +1061,7 @@ export default function DeviceDdnsPanel({
                 className="btn btn-secondary"
                 type="button"
                 disabled={mutating || syncing || !draftIp}
-                title={
-                  !draftIp ? "设备离线，等待上线后再同步" : undefined
-                }
+                title={!draftIp ? "设备离线，等待上线后再同步" : undefined}
                 onClick={syncNow}
               >
                 <Zap size={14} />

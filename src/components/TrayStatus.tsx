@@ -17,6 +17,7 @@ import { currentTauriWindow, invokeCommand } from "../lib/tauri";
 import { useTheme } from "../hooks/useTheme";
 import type { AppPage, ServiceSummary, TraySnapshot } from "../types";
 import { formatUptime, statusTone } from "../utils/presentation";
+import { serviceIssue, serviceIssues } from "../utils/serviceHealth";
 import { formatSyncTime } from "../utils/time";
 
 type TrayTab = "overview" | "services" | "logs";
@@ -27,15 +28,22 @@ const tabs = [
 ] as const;
 
 // Keep the user's view when the idle popover WebView is recreated.
-function readTrayView(): { tab: TrayTab; onlyEnabled: boolean } {
+function readTrayView(): { tab: TrayTab; filter: "all" | "enabled" | "issue" } {
   try {
-    const saved = JSON.parse(localStorage.getItem("homenet:tray-view") || "null");
+    const saved = JSON.parse(
+      localStorage.getItem("homenet:tray-view") || "null",
+    );
     return {
       tab: tabs.find((item) => item.id === saved?.tab)?.id ?? "overview",
-      onlyEnabled: saved?.onlyEnabled === true,
+      filter:
+        saved?.filter === "issue"
+          ? "issue"
+          : saved?.filter === "enabled" || saved?.onlyEnabled === true
+            ? "enabled"
+            : "all",
     };
   } catch {
-    return { tab: "overview", onlyEnabled: false };
+    return { tab: "overview", filter: "all" };
   }
 }
 
@@ -46,6 +54,7 @@ function ServiceRow({
   service: ServiceSummary;
   onOpen: (page: AppPage) => void;
 }) {
+  const issue = serviceIssue(service);
   const Icon =
     service.page === "devices"
       ? Cloud
@@ -63,10 +72,10 @@ function ServiceRow({
         <strong>{service.name}</strong>
         <small>{service.detail}</small>
         <span
-          className={`state-label tone-${service.enabled ? statusTone(service.status) : "neutral"}`}
+          className={`state-label tone-${issue?.tone || (service.enabled ? statusTone(service.status) : "neutral")}`}
         >
           <span className="status-dot" />
-          {service.status}
+          {issue?.label || service.status}
         </span>
       </span>
       <ChevronRight size={14} />
@@ -77,7 +86,7 @@ function ServiceRow({
 export default function TrayStatus() {
   useTheme();
   const [view, setView] = useState(readTrayView);
-  const { tab, onlyEnabled } = view;
+  const { tab, filter } = view;
   const [snapshot, setSnapshot] = useState<TraySnapshot | null>(null);
   const [active, setActive] = useState(!currentTauriWindow());
   const [loading, setLoading] = useState(false);
@@ -100,7 +109,9 @@ export default function TrayStatus() {
     busy.current = true;
     setLoading(true);
     try {
-      const next = await invokeCommand<TraySnapshot>("get_tray_snapshot", { allowCached });
+      const next = await invokeCommand<TraySnapshot>("get_tray_snapshot", {
+        allowCached,
+      });
       if (!alive.current) return;
       setSnapshot(next);
       setUpdatedAt(new Date().toLocaleTimeString("zh-CN", { hour12: false }));
@@ -195,9 +206,16 @@ export default function TrayStatus() {
   const status = snapshot?.runtime;
   const enabledServices =
     snapshot?.services.filter((service) => service.enabled) ?? [];
-  const displayedServices = onlyEnabled
-    ? enabledServices
-    : (snapshot?.services ?? []);
+  const issues = serviceIssues(snapshot?.services ?? []);
+  const bindingIssues = issues.filter(
+    (issue) => issue.service.page === "devices",
+  );
+  const displayedServices =
+    filter === "issue"
+      ? issues.map((item) => item.service)
+      : filter === "enabled"
+        ? enabledServices
+        : (snapshot?.services ?? []);
   const metrics = [
     {
       label: "设备 DDNS",
@@ -308,6 +326,14 @@ export default function TrayStatus() {
                   ? "正在读取状态"
                   : "等待连接"}
           </span>
+          {issues.length > 0 && (
+            <button
+              className="tray-issue-button"
+              onClick={() => setView({ tab: "services", filter: "issue" })}
+            >
+              {issues.length} 项异常
+            </button>
+          )}
           <small>
             {loading
               ? "刷新中…"
@@ -386,9 +412,11 @@ export default function TrayStatus() {
                 <Cloud size={17} />
                 <span>DDNS 状态</span>
                 <small
-                  className={`tone-${statusTone(status?.ddns_status || "")}`}
+                  className={`tone-${bindingIssues[0]?.tone || statusTone(status?.ddns_status || "")}`}
                 >
-                  {status?.ddns_status || "尚未获取"}
+                  {bindingIssues.length
+                    ? `${bindingIssues.length} 项异常`
+                    : status?.ddns_status || "尚未获取"}
                 </small>
                 <ChevronRight size={13} />
               </button>
@@ -413,16 +441,22 @@ export default function TrayStatus() {
             <div className="tray-filter-row">
               <div className="filter-tabs">
                 <button
-                  aria-pressed={!onlyEnabled}
-                  onClick={() => setView({ ...view, onlyEnabled: false })}
+                  aria-pressed={filter === "all"}
+                  onClick={() => setView({ ...view, filter: "all" })}
                 >
                   全部 {snapshot?.services.length ?? ""}
                 </button>
                 <button
-                  aria-pressed={onlyEnabled}
-                  onClick={() => setView({ ...view, onlyEnabled: true })}
+                  aria-pressed={filter === "enabled"}
+                  onClick={() => setView({ ...view, filter: "enabled" })}
                 >
                   已启用 {snapshot ? enabledServices.length : ""}
+                </button>
+                <button
+                  aria-pressed={filter === "issue"}
+                  onClick={() => setView({ ...view, filter: "issue" })}
+                >
+                  异常 {snapshot ? issues.length : ""}
                 </button>
               </div>
               <span>
@@ -440,7 +474,11 @@ export default function TrayStatus() {
                 ))
               ) : (
                 <div className="empty-state">
-                  {snapshot ? "暂无已启用的服务" : "等待服务状态"}
+                  {!snapshot
+                    ? "等待服务状态"
+                    : filter === "issue"
+                      ? "暂无异常"
+                      : "暂无匹配的服务"}
                 </div>
               )}
             </section>

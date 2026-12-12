@@ -1,175 +1,194 @@
-import { pollWhileVisible } from "../lib/visiblePolling";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeftRight,
   ArrowUpRight,
   Check,
   ChevronRight,
+  CircleCheck,
+  CircleAlert,
   Cloud,
   Copy,
   FolderOpen,
-  Globe,
   Info,
   MonitorSmartphone,
   RefreshCw,
-  ShieldCheck,
-  Waypoints,
   Workflow,
 } from "lucide-react";
+import { pollWhileVisible } from "../lib/visiblePolling";
 import { invokeCommand } from "../lib/tauri";
 import type {
   AppPage,
-  DeviceDdnsConfig,
-  LogEntry,
   RuntimeStatus,
-  WebDavConfigView,
+  ServiceOverview,
+  ServiceSummary,
 } from "../types";
 import { formatSyncTime } from "../utils/time";
+import { serviceIssues } from "../utils/serviceHealth";
 import { statusTone } from "../utils/presentation";
 import PageHeading from "./PageHeading";
+import EditorDrawer from "./EditorDrawer";
 
 interface NetworkOverviewProps {
   status: RuntimeStatus;
   available: boolean;
   devices: { online: number; total: number; available: boolean };
-  bindings: DeviceDdnsConfig[] | null;
-  onNavigate: (page: AppPage) => void;
+  onNavigate: (page: AppPage, service?: ServiceSummary) => void;
   onRefresh: () => Promise<void>;
 }
+
+const labels: Partial<Record<AppPage, string>> = {
+  devices: "DDNS",
+  forward: "转发",
+  proxy: "反代",
+  webdav: "文件",
+};
 
 export default function NetworkOverview({
   status,
   available,
   devices,
-  bindings,
   onNavigate,
   onRefresh,
 }: NetworkOverviewProps) {
-  const [webdav, setWebdav] = useState<WebDavConfigView | null>(null);
-  const [logs, setLogs] = useState<LogEntry[]>([]);
-  const [logsAvailable, setLogsAvailable] = useState(true);
+  const [snapshot, setSnapshot] = useState<ServiceOverview | null>(null);
+  const [failed, setFailed] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [copyMessage, setCopyMessage] = useState("");
+  const [showIssues, setShowIssues] = useState(false);
+  const generation = useRef(0);
+
   async function loadServices() {
-    const [service, entries] = await Promise.allSettled([
-      invokeCommand<WebDavConfigView>("get_webdav_config"),
-      invokeCommand<LogEntry[]>("get_recent_logs", { limit: 3 }),
-    ]);
-    setWebdav(service.status === "fulfilled" ? service.value : null);
-    setLogs(
-      entries.status === "fulfilled"
-        ? entries.value.reverse()
-        : [],
-    );
-    setLogsAvailable(entries.status === "fulfilled");
+    const request = ++generation.current;
+    try {
+      const result = await invokeCommand<ServiceOverview>(
+        "get_service_overview",
+      );
+      if (request === generation.current) {
+        setSnapshot(result);
+        setFailed(false);
+      }
+    } catch {
+      if (request === generation.current) setFailed(true);
+    }
   }
   useEffect(() => {
     const stop = pollWhileVisible(loadServices, 30000);
     window.addEventListener("homenet:logs-refresh", loadServices);
     return () => {
+      generation.current++;
       stop();
       window.removeEventListener("homenet:logs-refresh", loadServices);
     };
   }, []);
+  useEffect(() => {
+    if (!copyMessage) return;
+    const timer = window.setTimeout(() => setCopyMessage(""), 2400);
+    return () => window.clearTimeout(timer);
+  }, [copyMessage]);
   async function refresh() {
     setRefreshing(true);
     try {
-      await Promise.all([onRefresh(), loadServices()]);
+      await onRefresh();
+      await loadServices();
     } finally {
       setRefreshing(false);
     }
   }
-  async function copyAddress() {
+  async function copyAddress(label: string, address: string) {
     try {
-      await navigator.clipboard.writeText(status.public_ipv6);
-      setCopyMessage("IPv6 地址已复制");
+      await navigator.clipboard.writeText(address);
+      setCopyMessage(`${label} 已复制`);
     } catch {
       setCopyMessage("复制失败，请选中地址手动复制");
     }
   }
-  const hasV4 = available && Boolean(status.public_ipv4.trim());
-  const hasV6 = available && Boolean(status.public_ipv6.trim());
-  const enabledBindings = bindings?.filter((binding) => binding.enabled).length;
-  const services = [
-    {
-      name: "阿里云 DDNS",
-      icon: Cloud,
-      page: "devices" as const,
-      description: bindings
-        ? `${enabledBindings} 个设备绑定已启用 · 最近同步 ${formatSyncTime(status.last_update_time, "暂无")}`
-        : "暂时无法读取绑定信息",
-      state: available ? status.ddns_status || "未连接" : "无法读取",
-    },
-    {
-      name: "反向代理",
-      icon: ShieldCheck,
-      page: "proxy" as const,
-      description: available
-        ? `${status.reverse_proxy_rule_count} 个域名入口 · ${status.enabled_reverse_proxy_rule_count} 条已启用`
-        : "暂时无法读取代理状态",
-      state: available
-        ? status.enabled_reverse_proxy_rule_count > 0
-          ? "已启用"
-          : "未启用"
-        : "无法读取",
-    },
-    {
-      name: "WebDAV 文件服务",
-      icon: FolderOpen,
-      page: "webdav" as const,
-      description: webdav
-        ? `${webdav.status.endpoint || "尚未启动"} · ${webdav.accounts.filter((account) => account.enabled).length} 个已启用账号`
-        : "暂时无法读取服务状态",
-      state: !webdav
-        ? "无法读取"
-        : webdav.status.state === "running"
-          ? "运行中"
-          : webdav.status.state === "error"
-            ? "异常"
-            : "已停用",
-    },
-  ];
+
+  const ipv4 = available ? status.public_ipv4.trim() : "";
+  const ipv6 = available ? status.public_ipv6.trim() : "";
+  const services = snapshot?.services ?? [];
+  const issues = serviceIssues(services);
+  const issueIds = new Set(issues.map(({ service }) => service.id));
+  function issueRow({ service, label, tone }: (typeof issues)[number]) {
+    return (
+      <button
+        key={service.id}
+        className="issue-row"
+        title={`${service.name} · ${service.status}`}
+        onClick={() => onNavigate(service.page, service)}
+      >
+        <span className="badge badge-neutral">{labels[service.page]}</span>
+        <span className="issue-name">{service.name}</span>
+        <span className={`tone-${tone}`}>{label}</span>
+        <ChevronRight size={14} />
+      </button>
+    );
+  }
+
+  const webdav = services.find((service) => service.page === "webdav");
+  const webdavState = !webdav
+    ? "--"
+    : webdav.status.startsWith("异常")
+      ? "异常"
+      : webdav.status;
+  const ruleStats = (page: "forward" | "proxy") => {
+    const rules = services.filter((service) => service.page === page);
+    const enabled = rules.filter((rule) => rule.enabled);
+    const errors = issues.filter((issue) => issue.service.page === page);
+    const normal = enabled.filter(
+      (rule) => rule.status === "正常" && !issueIds.has(rule.id),
+    ).length;
+    const conflicts = errors.every((issue) => issue.label.includes("冲突"));
+    return {
+      value: snapshot ? enabled.length : "--",
+      total: snapshot ? rules.length : undefined,
+      caption: !snapshot
+        ? "暂未获取"
+        : errors.length
+          ? `${normal} 条正常 · ${errors.length} 条${conflicts ? "冲突" : "异常"}`
+          : enabled.length
+            ? `${normal} 条正常`
+            : "暂无启用规则",
+    };
+  };
   const stats = [
     {
       label: "在线设备",
+      icon: MonitorSmartphone,
+      page: "devices",
       value: devices.available ? devices.online : "--",
       total: devices.available ? devices.total : undefined,
       caption: devices.available
-        ? `${devices.total - devices.online} 台设备离线`
+        ? `${devices.total - devices.online} 台离线`
         : "等待设备扫描",
-      icon: MonitorSmartphone,
-      page: "devices" as const,
     },
     {
       label: "DDNS 绑定",
-      value: bindings?.length ?? "--",
-      caption: bindings ? `${enabledBindings} 个绑定已启用` : "暂时无法读取",
       icon: Cloud,
-      page: "devices" as const,
+      page: "devices",
+      value: snapshot?.binding_count ?? "--",
+      caption: snapshot
+        ? `${snapshot.enabled_binding_count} 条启用 · ${snapshot.binding_count - snapshot.enabled_binding_count} 条停用`
+        : "暂未获取",
     },
     {
       label: "端口转发",
-      value: available ? status.enabled_rule_count : "--",
-      total: available ? status.rule_count : undefined,
-      caption: available
-        ? `${status.enabled_rule_count} 条已启用`
-        : "等待服务连接",
       icon: ArrowLeftRight,
-      page: "forward" as const,
+      page: "forward",
+      ...ruleStats("forward"),
     },
+    { label: "反向代理", icon: Workflow, page: "proxy", ...ruleStats("proxy") },
     {
-      label: "反向代理",
-      value: available ? status.enabled_reverse_proxy_rule_count : "--",
-      total: available ? status.reverse_proxy_rule_count : undefined,
-      caption: available
-        ? `${status.enabled_reverse_proxy_rule_count} 条已启用`
-        : "等待服务连接",
-      icon: Workflow,
-      page: "proxy" as const,
+      label: "文件服务",
+      icon: FolderOpen,
+      page: "webdav",
+      value: webdavState,
+      caption: snapshot
+        ? `${snapshot.enabled_account_count} 个账号已启用`
+        : "暂未获取",
     },
-  ];
+  ] as const;
   return (
-    <>
+    <div className="overview-page">
       <PageHeading
         title="网络总览"
         actions={
@@ -178,104 +197,116 @@ export default function NetworkOverview({
             disabled={refreshing}
             onClick={refresh}
           >
-            <RefreshCw size={15} className={refreshing ? "spinning" : ""} />
+            <RefreshCw size={15} className={refreshing ? "spinning" : ""} />{" "}
             刷新状态
           </button>
         }
       />
-      {!available ? (
-        <p className="status-message msg-error" role="status">
-          暂时无法连接本机服务，请稍后刷新。
-        </p>
-      ) : null}
-      <section className="network-hero" aria-label="公网与本机服务连接概览">
+      <section className="network-hero" aria-label="公网地址与服务异常">
         <div className="network-addresses">
           <div className="connection-state">
-            <span
-              className={`status-dot ${hasV4 || hasV6 ? "" : "is-muted"}`}
-            />
-            <span>
-              {hasV4 || hasV6 ? "公网地址已获取" : "等待获取公网地址"}
-            </span>
-            <small>
-              {hasV4 && hasV6
-                ? "双栈网络"
-                : hasV4
-                  ? "IPv4 网络"
-                  : hasV6
-                    ? "IPv6 网络"
-                    : "未连接"}
+            <span className={`status-dot ${ipv4 || ipv6 ? "" : "is-muted"}`} />
+            {ipv4 || ipv6 ? "公网地址已获取" : "等待获取公网地址"}
+            <small role="status">
+              {copyMessage ||
+                (ipv4 && ipv6
+                  ? "双栈网络"
+                  : ipv4
+                    ? "IPv4 网络"
+                    : ipv6
+                      ? "IPv6 网络"
+                      : "")}
             </small>
           </div>
-          <div className="address-label">
-            <span>公网 IPv4</span>
-            <span className="badge">IPv4</span>
-          </div>
-          <p className="public-address ipv4-address">
-            {hasV4 ? status.public_ipv4 : "--"}
-          </p>
-          <div className="ipv6-address-row">
-            <div>
-              <div className="address-label">公网 IPv6</div>
-              <p className="public-address ipv6-address">
-                {hasV6 ? status.public_ipv6 : "--"}
-              </p>
+          {(
+            [
+              ["公网 IPv4", ipv4],
+              ["公网 IPv6", ipv6],
+            ] as const
+          ).map(([label, address]) => (
+            <div className="address-row" key={label}>
+              <div>
+                <span className="address-label">{label}</span>
+                <p
+                  className={`public-address ${label.endsWith("4") ? "ipv4-address" : ""}`}
+                >
+                  {address || "--"}
+                </p>
+              </div>
+              <button
+                className="icon-action"
+                disabled={!address}
+                aria-label={`复制${label} 地址`}
+                title={`复制${label} 地址`}
+                onClick={() => copyAddress(label, address)}
+              >
+                {copyMessage === `${label} 已复制` ? (
+                  <Check size={16} />
+                ) : (
+                  <Copy size={16} />
+                )}
+              </button>
             </div>
-            <button
-              className="icon-action"
-              onClick={copyAddress}
-              disabled={!hasV6}
-              aria-label="复制公网 IPv6 地址"
-            >
-              <Copy size={16} />
-            </button>
-          </div>
-          {copyMessage ? (
-            <p className="field-hint" role="status">
-              {copyMessage}
-            </p>
-          ) : null}
+          ))}
         </div>
-        <div className="network-topology">
-          <div className="topology-caption">
-            <span>连接概览</span>
-            <span>
-              {hasV4 && hasV6
-                ? "IPv4 + IPv6"
-                : hasV6
-                  ? "IPv6"
-                  : hasV4
-                    ? "IPv4"
-                    : "等待连接"}
-            </span>
-          </div>
-          <div className={`topology-nodes ${!available ? "is-muted" : ""}`}>
-            <div className="topology-node">
-              <div className="topology-icon">
-                <Globe />
-              </div>
-              <span>公网入口</span>
+        <section className="needs-attention" aria-label="待处理">
+          <header>
+            <h2>待处理</h2>
+            <div className="toolbar">
+              {failed && <span className="tone-warning">状态未更新</span>}
+              {issues.length > 3 ? (
+                <button
+                  className="issue-count has-issues"
+                  onClick={() => setShowIssues(true)}
+                >
+                  查看全部 {issues.length} 项 <ChevronRight size={13} />
+                </button>
+              ) : snapshot && !failed ? (
+                <span
+                  className={`issue-count ${issues.length ? "has-issues" : ""}`}
+                >
+                  {issues.length} 项异常
+                </span>
+              ) : null}
             </div>
-            <div className="topology-line" />
-            <div className="topology-node is-center">
-              <div className="topology-icon">
-                <Waypoints />
-              </div>
-              <span>HomeNet</span>
+          </header>
+          {issues.length ? (
+            <div className="issue-list">{issues.slice(0, 3).map(issueRow)}</div>
+          ) : (
+            <div className="no-issues" role="status">
+              {failed ? (
+                <>
+                  <CircleAlert size={18} />
+                  暂时无法读取服务状态，请刷新
+                </>
+              ) : snapshot ? (
+                <>
+                  <CircleCheck size={19} className="tone-success" />
+                  暂无待处理事项
+                </>
+              ) : (
+                "正在读取服务状态"
+              )}
             </div>
-            <div className="topology-line" />
-            <div className="topology-node">
-              <div className="topology-icon">
-                <MonitorSmartphone />
-              </div>
-              <span>本地设备</span>
-            </div>
-          </div>
-          <p className="topology-description">域名解析 · 端口转发 · 反向代理</p>
-        </div>
+          )}
+        </section>
       </section>
+      {showIssues && (
+        <EditorDrawer
+          title={`待处理事项（${issues.length}）`}
+          onClose={() => setShowIssues(false)}
+        >
+          <div className="all-issues">
+            {issues.length ? (
+              issues.map(issueRow)
+            ) : (
+              <p className="empty-state">暂无待处理事项</p>
+            )}
+          </div>
+        </EditorDrawer>
+      )}
       <div className="overview-stats">
-        {stats.map(({ label, value, total, caption, icon: Icon, page }) => (
+        {stats.map(({ label, value, caption, icon: Icon, page, ...rest }) => (
           <button
             className="overview-stat"
             key={label}
@@ -285,79 +316,58 @@ export default function NetworkOverview({
               {label}
               <Icon size={17} />
             </div>
-            <div className="stat-value">
+            <div
+              className={
+                page === "webdav"
+                  ? `stat-value service-value tone-${statusTone(webdavState)}`
+                  : "stat-value"
+              }
+            >
               {value}
-              {total !== undefined ? <small>/ {total}</small> : null}
+              {"total" in rest && rest.total !== undefined && (
+                <small>/ {rest.total}</small>
+              )}
             </div>
             <p>{caption}</p>
           </button>
         ))}
       </div>
-      <div className="overview-bottom">
-        <section className="panel">
-          <header className="panel-header">
-            <h2>连接服务</h2>
-            <span className="text-muted">3 项服务</span>
-          </header>
-          {services.map(({ name, description, icon: Icon, state, page }) => (
-            <button
-              key={name}
-              className="service-row"
-              onClick={() => onNavigate(page)}
-            >
-              <span className="service-icon">
-                <Icon size={19} />
-              </span>
-              <span className="service-copy">
-                <strong>{name}</strong>
-                <small>{description}</small>
-              </span>
-              <span className={`state-label tone-${statusTone(state)}`}>
-                <span className="status-dot" />
-                {state}
-              </span>
-              <ChevronRight size={15} />
-            </button>
-          ))}
-        </section>
-        <section className="panel">
-          <header className="panel-header">
-            <h2>最近动态</h2>
-            <button className="text-button" onClick={() => onNavigate("logs")}>
-              全部日志
-              <ArrowUpRight size={14} />
-            </button>
-          </header>
-          <div className="recent-events">
-            {logs.length ? (
-              logs.map((entry) => (
-                <div className="recent-event" key={entry.id}>
-                  <span
-                    className={`event-mark tone-${statusTone(entry.level.toUpperCase() === "INFO" ? "成功" : entry.level)}`}
-                  >
-                    {entry.level.toUpperCase() === "INFO" ? (
-                      <Check size={12} />
-                    ) : (
-                      <Info size={12} />
-                    )}
-                  </span>
-                  <div>
-                    <div className="event-heading">
-                      <strong>{entry.module}</strong>
-                      <time>{formatSyncTime(entry.time)}</time>
-                    </div>
-                    <p>{entry.message}</p>
-                  </div>
-                </div>
-              ))
-            ) : (
-              <div className="empty-state">
-                {logsAvailable ? "暂无运行日志" : "暂时无法读取日志"}
+      <section className="panel recent-list">
+        <header className="panel-header">
+          <h2>最近动态</h2>
+          <button className="text-button" onClick={() => onNavigate("logs")}>
+            全部日志 <ArrowUpRight size={14} />
+          </button>
+        </header>
+        <div className="recent-events">
+          {snapshot?.logs.length ? (
+            snapshot.logs.map((entry) => (
+              <div className="recent-event" key={entry.id}>
+                <span
+                  className={`event-mark level-${entry.level.toLowerCase()}`}
+                >
+                  {entry.level.toLowerCase() === "info" ? (
+                    <Check size={12} />
+                  ) : (
+                    <Info size={12} />
+                  )}
+                </span>
+                <strong>{entry.module}</strong>
+                <p title={entry.message}>{entry.message}</p>
+                <time>{formatSyncTime(entry.time)}</time>
               </div>
-            )}
-          </div>
-        </section>
-      </div>
-    </>
+            ))
+          ) : (
+            <div className="empty-state">
+              {failed
+                ? "暂时无法读取日志"
+                : snapshot
+                  ? "暂无运行日志"
+                  : "正在读取日志"}
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
   );
 }

@@ -4,6 +4,7 @@ import App from "./App";
 import TrayStatus from "./components/TrayStatus";
 import "./styles/global.css";
 import "./styles/panels.css";
+import "./styles/overview.css";
 import "./styles/tray.css";
 
 const isTray =
