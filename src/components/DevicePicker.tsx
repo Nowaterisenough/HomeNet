@@ -10,7 +10,7 @@ import { createPortal } from "react-dom";
 import { Check, ChevronDown, Monitor, RefreshCw, Search } from "lucide-react";
 import type { DeviceDdnsConfig, LanDevice } from "../types";
 import { deviceRowId } from "../utils/devices";
-import { devicePickerOptions } from "../utils/devicePicker";
+import { createDevicePickerIndex } from "../utils/devicePicker";
 import { isOutsidePopoverInteraction } from "../utils/popover";
 import { operationError } from "../utils/errors";
 
@@ -53,14 +53,12 @@ export default function DevicePicker({
     width: 300,
     height: 340,
   });
-  const options = useMemo(
-    () => devicePickerOptions(devices, configs, query),
-    [devices, configs, query],
-  );
-  const all = useMemo(
-    () => devicePickerOptions(devices, configs),
+  const index = useMemo(
+    () => createDevicePickerIndex(devices, configs),
     [devices, configs],
   );
+  const { all, online } = index;
+  const options = useMemo(() => index.search(query), [index, query]);
   const selectedId = value ? deviceRowId(value) : "";
   const selected = all.find((option) => option.id === selectedId);
   const activeIndex = Math.max(
@@ -192,7 +190,7 @@ export default function DevicePicker({
       <p className="device-picker-summary" role="status">
         {refreshing
           ? "正在探测局域网，保留已有结果…"
-          : `检测到 ${all.filter((option) => option.device.online).length} 台在线设备 · ${all.filter((option) => !option.device.online).length} 台离线设备`}
+          : `检测到 ${online} 台在线设备 · ${all.length - online} 台离线设备`}
       </p>
       {visibleError ? (
         <p className="device-picker-error" role="status">

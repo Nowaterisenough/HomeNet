@@ -69,15 +69,11 @@ export function mergeDiscoveredDevices(
   const devices = new Map(
     current.map((device) => [deviceRowId(device), device]),
   );
+  const identifiedIps = new Set(
+    current.flatMap((device) => normalizeDeviceMac(device.mac) ? device.ipv4 : []),
+  );
   for (const device of previous) {
-    if (
-      device.source === "icmp-reply" &&
-      current.some(
-        (next) =>
-          normalizeDeviceMac(next.mac) &&
-          next.ipv4.some((ip) => device.ipv4.includes(ip)),
-      )
-    )
+    if (device.source === "icmp-reply" && device.ipv4.some((ip) => identifiedIps.has(ip)))
       continue;
     const id = deviceRowId(device);
     const next = devices.get(id);

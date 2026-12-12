@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { devicePickerOptions } from "../src/utils/devicePicker.ts";
+import { createDevicePickerIndex, devicePickerOptions } from "../src/utils/devicePicker.ts";
 import { defaultDeviceDdnsConfig } from "../src/utils/ddns.ts";
 import { isOutsidePopoverInteraction } from "../src/utils/popover.ts";
 
@@ -156,4 +156,17 @@ test("WebKit document focus during refresh does not dismiss the popup, but an ou
     ),
     false,
   );
+});
+
+test("indexed picker reuses options across queries and replaces stale search data", () => {
+  const rows = [device("02", "NAS 10"), device("03", "NAS 2")];
+  const index = createDevicePickerIndex(rows, [binding("04", "Offline")]);
+  assert.equal(index.online, 2);
+  assert.equal(index.search("   "), index.all);
+  assert.deepEqual(index.search("NAS").map((item) => item.label), ["NAS 2", "NAS 10"]);
+  assert.equal(index.search("02-AA-BB-CC-DD-03")[0], index.all[0]);
+  assert.equal(index.search("nas 192.0.2.3")[0], index.all[0]);
+  const refreshed = createDevicePickerIndex([device("03", "Router")], []);
+  assert.equal(refreshed.search("NAS").length, 0);
+  assert.equal(refreshed.search("router").length, 1);
 });
