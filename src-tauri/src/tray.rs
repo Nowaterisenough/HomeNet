@@ -2,18 +2,19 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
-use tokio_util::sync::CancellationToken;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Rect, WebviewUrl,
     WebviewWindowBuilder,
 };
+use tokio_util::sync::CancellationToken;
 
 const TRAY_TOOLTIP: &str = "HomeNet";
 const POPOVER_LABEL: &str = "tray-status";
 const POPOVER_WIDTH: f64 = 460.0;
 const POPOVER_HEIGHT: f64 = 600.0;
+const POPOVER_GAP: f64 = if cfg!(target_os = "macos") { 12.0 } else { 6.0 };
 const POPOVER_RETENTION: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
@@ -100,7 +101,48 @@ pub fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
-// All geometry is physical pixels, including negative origins on secondary displays.
+// The menu bar is outside the work area. Match the click against the full
+// display in physical pixels, including negative origins on secondary displays.
+fn contains_click(
+    origin: PhysicalPosition<i32>,
+    size: PhysicalSize<u32>,
+    point: PhysicalPosition<f64>,
+) -> bool {
+    let x = point.x - f64::from(origin.x);
+    let y = point.y - f64::from(origin.y);
+    (0.0..f64::from(size.width)).contains(&x) && (0.0..f64::from(size.height)).contains(&y)
+}
+
+fn popover_monitor(
+    window: &tauri::WebviewWindow,
+    anchor: Option<(Rect, PhysicalPosition<f64>)>,
+) -> tauri::Result<Option<tauri::Monitor>> {
+    let Some((rect, point)) = anchor else {
+        return window.primary_monitor();
+    };
+    let monitor = if cfg!(target_os = "macos") {
+        // On macOS monitor_from_point expects logical points, while tray
+        // events use the backing scale of the display that received the click.
+        window
+            .available_monitors()?
+            .into_iter()
+            .filter(|m| contains_click(*m.position(), *m.size(), point))
+            // Mixed display scales can produce overlapping physical bounds.
+            // Prefer the menu bar whose bottom matches the status item.
+            .min_by_key(|m| {
+                let origin = rect.position.to_physical::<i32>(m.scale_factor());
+                let size = rect.size.to_physical::<i32>(m.scale_factor());
+                (origin.y + size.height).abs_diff(m.work_area().position.y)
+            })
+    } else {
+        window.monitor_from_point(point.x, point.y)?
+    };
+    match monitor {
+        Some(_) => Ok(monitor),
+        None => window.primary_monitor(),
+    }
+}
+
 fn popover_position(
     anchor: (f64, f64, f64, f64),
     work_area: (f64, f64, f64, f64),
@@ -111,7 +153,7 @@ fn popover_position(
     let (wx, wy, ww, wh) = work_area;
     let (width, height) = size;
     let x = (ax + aw / 2.0 - width / 2.0).clamp(wx, (wx + ww - width).max(wx));
-    let below = ay + ah + gap;
+    let below = (ay + ah).max(wy) + gap;
     let y = if below + height <= wy + wh {
         below
     } else {
@@ -180,12 +222,7 @@ fn show_popover(
         Some(window) => window,
         None => create_popover(app)?,
     };
-    let monitor = if let Some((_, point)) = anchor {
-        app.monitor_from_point(point.x, point.y)?
-    } else {
-        app.primary_monitor()?
-    };
-    if let Some(monitor) = monitor {
+    if let Some(monitor) = popover_monitor(&window, anchor)? {
         let scale = monitor.scale_factor();
         let area = monitor.work_area();
         let width = (POPOVER_WIDTH * scale).min(area.size.width as f64);
@@ -208,18 +245,16 @@ fn show_popover(
                 0.0,
                 0.0,
             ));
-        window.set_size(PhysicalSize::new(
-            width.round() as u32,
-            height.round() as u32,
-        ))?;
-        window.set_position(popover_position(
-            anchor,
-            work_area,
-            (width, height),
-            6.0 * scale,
-        ))?;
-    } else {
-        window.center()?;
+        let size = PhysicalSize::new(width.round() as u32, height.round() as u32);
+        let position = popover_position(anchor, work_area, (width, height), POPOVER_GAP * scale);
+        if cfg!(target_os = "macos") {
+            // A reused window may still have the previous display's scale.
+            window.set_size(size.to_logical::<f64>(scale))?;
+            window.set_position(position.to_logical::<f64>(scale))?;
+        } else {
+            window.set_size(size)?;
+            window.set_position(position)?;
+        }
     }
     if let Some(timer) = app.state::<TrayState>().idle_timer.lock().unwrap().take() {
         timer.cancel();
@@ -398,6 +433,47 @@ mod tests {
             tray_icon_action(&click(MouseButton::Right, MouseButtonState::Up)),
             TrayIconAction::ShowContextMenu
         );
+    }
+
+    #[test]
+    fn retina_menu_click_on_right_half_stays_under_icon() {
+        let scale = 2.0;
+        let click = PhysicalPosition::new(2900.0, 30.0);
+        assert!(contains_click(
+            PhysicalPosition::new(0, 0),
+            PhysicalSize::new(3840, 2160),
+            click,
+        ));
+        let position = popover_position(
+            (2864.0, 8.0, 72.0, 44.0),
+            (0.0, 60.0, 3840.0, 1920.0),
+            (POPOVER_WIDTH * scale, POPOVER_HEIGHT * scale),
+            POPOVER_GAP * scale,
+        );
+        let logical = position.to_logical::<f64>(scale);
+        assert_eq!(logical.x, 1450.0 - POPOVER_WIDTH / 2.0);
+        assert_eq!(
+            logical.y,
+            if cfg!(target_os = "macos") {
+                42.0
+            } else {
+                36.0
+            }
+        );
+    }
+
+    #[test]
+    fn menu_click_on_display_boundary_belongs_to_only_one_screen() {
+        let left = PhysicalPosition::new(-2880, 0);
+        let size = PhysicalSize::new(2880, 1800);
+        let click = PhysicalPosition::new(0.0, 16.0);
+        assert!(!contains_click(left, size, click));
+        assert!(contains_click(PhysicalPosition::new(0, 0), size, click));
+        assert!(contains_click(
+            left,
+            size,
+            PhysicalPosition::new(-1.0, 16.0)
+        ));
     }
 
     #[test]
