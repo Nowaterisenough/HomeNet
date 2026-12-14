@@ -126,6 +126,9 @@ pub fn run() {
 
             // -- system tray ---------------------------------------------
             if let Err(e) = tray::setup_tray(app.handle()) {
+                // Keep a way to reopen the main window if the menu bar icon failed.
+                #[cfg(target_os = "macos")]
+                app.set_activation_policy(tauri::ActivationPolicy::Regular);
                 config::add_log("warn", "系统", &format!("系统托盘初始化失败：{}", e));
             }
 
@@ -175,15 +178,20 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
 
-    app.run(|app_handle, event| {
-        #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Reopen { .. } = event {
-            tray::show_main_window(app_handle);
-        }
+    #[cfg(target_os = "macos")]
+    {
+        // Match LSUIElement before the event loop applies its default Dock policy.
+        let mut app = app;
+        app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+        app.run(|app_handle, event| {
+            if let tauri::RunEvent::Reopen { .. } = event {
+                tray::show_main_window(app_handle);
+            }
+        });
+    }
 
-        #[cfg(not(target_os = "macos"))]
-        let _ = (app_handle, event);
-    });
+    #[cfg(not(target_os = "macos"))]
+    app.run(|_, _| {});
 }
 
 // ---------------------------------------------------------------------------

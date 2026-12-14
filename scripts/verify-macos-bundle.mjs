@@ -39,17 +39,16 @@ if (details.status !== 0 || identifier !== config.identifier) {
 }
 const plist = spawnSync(
   "plutil",
-  [
-    "-extract",
-    "CFBundleIdentifier",
-    "raw",
-    "-o",
-    "-",
-    join(app, "Contents/Info.plist"),
-  ],
+  ["-convert", "json", "-o", "-", join(app, "Contents/Info.plist")],
   { encoding: "utf8" },
 );
-if (plist.status !== 0 || plist.stdout.trim() !== config.identifier) {
+if (plist.error) throw plist.error;
+if (plist.status !== 0) throw new Error(`Cannot read Info.plist: ${plist.stderr}`);
+const metadata = JSON.parse(plist.stdout);
+if (metadata.CFBundleIdentifier !== config.identifier) {
   throw new Error("Bundle metadata and signing identity do not match");
+}
+if (metadata.LSUIElement !== true) {
+  throw new Error("HomeNet must launch as a menu bar app (LSUIElement=true)");
 }
 console.log(`Verified complete macOS bundle signature: ${identifier}`);
