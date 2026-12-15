@@ -338,3 +338,32 @@ async fn only_official_https_assets_are_accepted_before_opening_the_cache() {
     assert!(result.unwrap_err().contains("官方 HTTPS"));
     assert!(!cache.exists());
 }
+
+#[tokio::test]
+async fn prepared_package_must_match_the_fresh_digest_before_installation() {
+    let temp = tempfile::tempdir().unwrap();
+    let url = "https://github.com/Nowaterisenough/HomeNet/releases/download/v0.1.123/HomeNet_v0.1.123_macos-arm64-app.zip";
+    let digest = format!("sha256:{:x}", Sha256::digest(DATA));
+    let verification = || Verification::Release {
+        kind: UpdateAssetKind::MacosArm64AppZip,
+        digest: Some(&digest),
+    };
+    let cache = temp.path();
+    assert!(ready_path(cache, url, &Verification::Release {
+        kind: UpdateAssetKind::MacosArm64AppZip,
+        digest: None,
+    }).is_none());
+    let path = ready_path(cache, url, &verification()).unwrap();
+    assert_ne!(path, ready_path(cache, "https://example.test", &verification()).unwrap());
+    stage_verified(&path, DATA).await.unwrap();
+    let client = Client::builder().timeout(Duration::from_millis(20)).build().unwrap();
+    let mut progress = Progress::new(&|_| {});
+    let valid = download(&client, url, Some(DATA.len() as u64), verification(), cache, &mut progress).await.unwrap();
+    assert_eq!(valid, DATA);
+    let mut corrupt = DATA.to_vec();
+    corrupt[6] ^= 1;
+    fs::write(&path, corrupt).await.unwrap();
+    let error = download(&client, url, None, verification(), cache, &mut progress).await.unwrap_err();
+    assert!(error.contains("SHA-256"));
+    assert!(!path.exists());
+}

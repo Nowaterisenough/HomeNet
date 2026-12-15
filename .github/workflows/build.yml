@@ -20,7 +20,6 @@ jobs:
       release_version: ${{ steps.release.outputs.release_version }}
       release_tag: ${{ steps.release.outputs.release_tag }}
       release_name: ${{ steps.release.outputs.release_name }}
-      changelog_to: ${{ steps.release.outputs.changelog_to }}
       updater_enabled: ${{ steps.updater.outputs.updater_enabled }}
 
     steps:
@@ -41,19 +40,33 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             release_tag="${GITHUB_REF_NAME}"
             release_version="${release_tag#v}"
-            changelog_to="${GITHUB_REF_NAME}"
           else
             base_version="$(node -e "const version = JSON.parse(require('fs').readFileSync('package.json', 'utf8')).version.split('.'); console.log(version.slice(0, 2).join('.'))")"
             commit_count="$(git rev-list --count HEAD)"
             release_version="${base_version}.${commit_count}"
             release_tag="v${release_version}"
-            changelog_to="${GITHUB_SHA}"
           fi
 
           echo "release_version=${release_version}" >> "${GITHUB_OUTPUT}"
           echo "release_tag=${release_tag}" >> "${GITHUB_OUTPUT}"
           echo "release_name=HomeNet ${release_tag}" >> "${GITHUB_OUTPUT}"
-          echo "changelog_to=${changelog_to}" >> "${GITHUB_OUTPUT}"
+
+      - name: Generate versioned HomeNet release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          python3 tools/release/test_notes.py
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' > "$RUNNER_TEMP/published.txt"
+          python3 tools/release/build_notes.py --tag "$RELEASE_TAG" --published "$RUNNER_TEMP/published.txt" --out release-notes
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-notes
+          path: release-notes/*
+          if-no-files-found: error
 
       - name: Resolve updater signing mode
         id: updater
@@ -106,6 +119,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Embed the shared release history
+        uses: actions/download-artifact@v8
+        with:
+          name: release-notes
+          path: release-notes
+
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
         with:
@@ -138,6 +157,8 @@ jobs:
           node scripts/verify-ci-workflow.mjs
           node --test scripts/generate-updater-manifest.test.mjs
           node --test scripts/device-inventory.test.mjs scripts/ddns-binding.test.mjs scripts/update-errors.test.mjs scripts/device-picker.test.mjs scripts/rule-actions.test.mjs scripts/service-health.test.mjs scripts/window-chrome.test.mjs
+
+          node --test scripts/release-notes.test.mjs
 
       - name: Test Rust backend
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
@@ -244,63 +265,23 @@ jobs:
       - name: Download package artifacts
         uses: actions/download-artifact@v8
         with:
+          pattern: HomeNet-*
           path: release-assets
           merge-multiple: true
 
-      - name: Build changelog from commits
-        id: build_changelog
-        uses: mikepenz/release-changelog-builder-action@v6
+      - name: Include changelog for signed and unsigned releases
+        uses: actions/download-artifact@v8
         with:
-          mode: COMMIT
-          toTag: ${{ needs.metadata.outputs.changelog_to }}
-          offlineMode: true
-          failOnError: true
-          configurationJson: |
-            {
-              "template": "#{{CHANGELOG}}",
-              "categories": [
-                {
-                  "title": "## 功能",
-                  "labels": ["feat"]
-                },
-                {
-                  "title": "## 修复",
-                  "labels": ["fix"]
-                },
-                {
-                  "title": "## CI / 构建",
-                  "labels": ["ci", "build"]
-                },
-                {
-                  "title": "## 文档",
-                  "labels": ["docs"]
-                },
-                {
-                  "title": "## 维护",
-                  "labels": ["chore", "refactor", "style", "test", "perf", "revert"]
-                },
-                {
-                  "title": "## 其他",
-                  "labels": []
-                }
-              ],
-              "label_extractor": [
-                {
-                  "pattern": "^(build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\\([\\w\\-.]+\\))?(!)?: ([\\s\\S]*)",
-                  "on_property": "title",
-                  "target": "$1"
-                }
-              ]
-            }
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          name: release-notes
+          path: release-notes
+      - run: cp release-notes/changelog.json release-assets/changelog.json
 
       - name: Generate updater manifest
         if: ${{ needs.metadata.outputs.updater_enabled == 'true' }}
         env:
           HOMENET_RELEASE_VERSION: ${{ needs.metadata.outputs.release_version }}
           HOMENET_RELEASE_TAG: ${{ needs.metadata.outputs.release_tag }}
-          HOMENET_RELEASE_NOTES: ${{ steps.build_changelog.outputs.changelog }}
+          HOMENET_RELEASE_NOTES_FILE: release-notes/release-notes.md
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: node scripts/generate-updater-manifest.mjs
 
@@ -334,7 +315,7 @@ jobs:
           tag_name: ${{ needs.metadata.outputs.release_tag }}
           target_commitish: ${{ github.sha }}
           name: ${{ needs.metadata.outputs.release_name }}
-          body: ${{ steps.build_changelog.outputs.changelog }}
+          body_path: release-notes/release-notes.md
           files: release-assets/*
           fail_on_unmatched_files: true
           overwrite_files: true

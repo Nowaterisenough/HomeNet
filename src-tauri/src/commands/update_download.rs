@@ -5,7 +5,7 @@ use reqwest::{header, Client, Response, StatusCode};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 use tokio::{
@@ -302,6 +302,35 @@ impl Transfer<'_> {
     }
 }
 
+// Only a cryptographic identity makes a completed file reusable. An ETag
+// alone is sufficient for a retry within the same transfer, never for staging.
+pub(super) fn ready_path(
+    cache: &Path,
+    url: &str,
+    verification: &Verification<'_>,
+) -> Option<PathBuf> {
+    let identity = verification.identity().filter(|id| !id.trim().is_empty())?;
+    let key = Sha256::digest(format!("{url}\n{identity}"));
+    Some(cache.join(format!("{key:x}.ready")))
+}
+
+pub(super) async fn stage_verified(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let path = path.to_owned();
+    let cache = path.parent().ok_or("找不到更新目录")?;
+    let mut temporary = tempfile::NamedTempFile::new_in(cache).map_err(|_| "无法创建预下载文件")?;
+    std::io::Write::write_all(&mut temporary, bytes).map_err(|_| "无法保存预下载文件")?;
+    temporary.persist(&path).map_err(|_| "无法保存更新包")?;
+    if let Ok(mut dir) = fs::read_dir(cache).await {
+        while let Ok(Some(item)) = dir.next_entry().await {
+            let file = item.path();
+            if file != path && file.extension().is_some_and(|ext| ext == "ready") {
+                let _ = fs::remove_file(file).await;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn download(
     client: &Client,
     url: &str,
@@ -311,6 +340,21 @@ pub(super) async fn download(
     progress: &mut Progress<'_>,
 ) -> Result<Vec<u8>, String> {
     validate_github_asset_url(url)?;
+    if let Some(path) = ready_path(cache, url, &verification) {
+        if let Ok(bytes) = fs::read(&path).await {
+            progress.phase("verifying", "正在重新校验已下载的更新包");
+            let result = if size.is_some_and(|expected| expected != bytes.len() as u64) {
+                Err("已下载的更新包大小已变更，请重新下载".to_string())
+            } else {
+                verification.verify(&bytes)
+            };
+            if let Err(error) = result {
+                let _ = fs::remove_file(&path).await;
+                return Err(error);
+            }
+            return Ok(bytes);
+        }
+    }
     transfer(
         client,
         url,

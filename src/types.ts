@@ -161,6 +161,8 @@ export interface AppUpdateResult {
   message: string;
   notes: string;
   verification: "signed" | "github_https" | string;
+  staged: boolean;
+  can_stage: boolean;
 }
 
 export interface NetworkInterfaceInfo {

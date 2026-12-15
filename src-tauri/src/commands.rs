@@ -2,6 +2,7 @@ pub(crate) mod device_sync;
 pub(crate) mod renewals;
 pub(crate) mod rules;
 pub(crate) mod update_download;
+pub(crate) mod update_notes;
 mod update_proxy;
 use crate::config_store::{read_config, update_config};
 use chrono::Local;
@@ -70,6 +71,8 @@ pub struct AppUpdateResult {
     pub message: String,
     pub notes: String,
     pub verification: String,
+    pub staged: bool,
+    pub can_stage: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -198,9 +201,19 @@ fn embedded_updater_public_key() -> Option<&'static str> {
     }
 }
 
-fn configured_app_updater(app: &AppHandle, network: &UpdateNetwork) -> Result<Updater, String> {
+fn configured_app_updater(
+    app: &AppHandle,
+    network: &UpdateNetwork,
+    tag: Option<&str>,
+) -> Result<Updater, String> {
     ensure_update_platform_supported()?;
-    let endpoint = Url::parse(UPDATE_MANIFEST_URL).map_err(update_error_message)?;
+    let endpoint = match tag {
+        Some(tag) => Url::parse(&format!(
+            "{GITHUB_REPOSITORY_URL}releases/download/{tag}/latest.json"
+        )),
+        None => Url::parse(UPDATE_MANIFEST_URL),
+    }
+    .map_err(update_error_message)?;
     let mut builder = app
         .updater_builder()
         .endpoints(vec![endpoint])
@@ -216,9 +229,10 @@ fn configured_app_updater(app: &AppHandle, network: &UpdateNetwork) -> Result<Up
 async fn available_app_update(
     app: &AppHandle,
     network: &UpdateNetwork,
+    tag: Option<&str>,
 ) -> Result<Option<Update>, String> {
     use tauri_plugin_updater::Error;
-    configured_app_updater(app, network)?
+    configured_app_updater(app, network, tag)?
         .check()
         .await
         .map_err(|error| match error {
@@ -1988,273 +2002,326 @@ pub async fn set_auto_update_check(
     Ok(())
 }
 
-#[tauri::command]
-pub async fn check_app_update(app: AppHandle) -> Result<AppUpdateResult, String> {
-    let network = UpdateNetwork::detect().await;
-    let current_version = env!("CARGO_PKG_VERSION").to_string();
-    if embedded_updater_public_key().is_some() {
-        return match available_app_update(&app, &network).await? {
-            Some(update) => {
-                let latest_version = update.version.clone();
-                let notes = update.body.unwrap_or_default();
-                add_log(
-                    "info",
-                    "更新",
-                    &format!("发现已签名更新 {}，等待用户确认安装", latest_version),
-                );
-                Ok(AppUpdateResult {
-                    status: "available".to_string(),
-                    current_version,
-                    latest_version: latest_version.clone(),
-                    message: format!("发现新版本 {}", latest_version),
-                    notes,
-                    verification: "signed".to_string(),
-                })
-            }
-            None => Ok(AppUpdateResult {
-                status: "up_to_date".to_string(),
-                current_version: current_version.clone(),
-                latest_version: current_version,
-                message: "当前已经是最新版本".to_string(),
-                notes: String::new(),
-                verification: "signed".to_string(),
-            }),
-        };
+enum Installer {
+    Signed(Box<Update>, &'static str),
+    Github(GithubReleaseAsset, UpdateAssetKind),
+}
+
+struct Candidate {
+    version: String,
+    notes: String,
+    installer: Installer,
+}
+
+impl Candidate {
+    fn source(&self) -> (&str, Option<u64>, Verification<'_>) {
+        match &self.installer {
+            Installer::Signed(update, key) => (
+                update.download_url.as_str(),
+                None,
+                Verification::Signed {
+                    public_key: key,
+                    signature: &update.signature,
+                },
+            ),
+            Installer::Github(asset, kind) => (
+                &asset.browser_download_url,
+                asset.size,
+                Verification::Release {
+                    kind: *kind,
+                    digest: asset.digest.as_deref(),
+                },
+            ),
+        }
     }
 
-    let asset_kind = current_update_asset_kind()?;
+    fn info(&self, cache: &Path) -> AppUpdateResult {
+        let (url, _, verification) = self.source();
+        let path = update_download::ready_path(cache, url, &verification);
+        let staged = path.as_ref().is_some_and(|p| p.is_file());
+        let verification = if matches!(self.installer, Installer::Signed(..)) {
+            "signed"
+        } else {
+            "github_https"
+        };
+        AppUpdateResult {
+            status: "available".into(),
+            current_version: env!("CARGO_PKG_VERSION").into(),
+            latest_version: self.version.clone(),
+            notes: self.notes.clone(),
+            verification: verification.into(),
+            message: if staged {
+                format!("{} 已下载，等待确认安装", self.version)
+            } else {
+                format!("发现新版本 {}", self.version)
+            },
+            staged,
+            can_stage: path.is_some(),
+        }
+    }
+}
+
+fn update_cache(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app
+        .path()
+        .app_cache_dir()
+        .map_err(|_| "无法定位更新缓存目录")?
+        .join("updates"))
+}
+
+async fn candidate(
+    app: &AppHandle,
+    network: &UpdateNetwork,
+    channel: update_notes::UpdateChannel,
+) -> Result<Option<Candidate>, String> {
+    let current = env!("CARGO_PKG_VERSION");
+    let chosen = update_notes::selected(network, channel).await?;
+    if chosen
+        .as_ref()
+        .is_some_and(|r| !is_release_version_newer(current, &r.tag_name))
+    {
+        return Ok(None);
+    }
+    if let Some(key) = embedded_updater_public_key() {
+        let tag = chosen.as_ref().map(|r| r.tag_name.as_str());
+        let Some(update) = available_app_update(app, network, tag).await? else {
+            return Ok(None);
+        };
+        if tag.is_some_and(|tag| !update_versions_match(tag, &update.version)) {
+            return Err("签名更新清单的版本与所选渠道不符".into());
+        }
+        validate_github_asset_url(update.download_url.as_str())?;
+        return Ok(Some(Candidate {
+            version: update.version.clone(),
+            notes: update.body.clone().unwrap_or_default(),
+            installer: Installer::Signed(Box::new(update), key),
+        }));
+    }
+    let kind = current_update_asset_kind()?;
     let client = network.client()?;
-    let release = fetch_latest_github_release(&client).await?;
-    let latest_version = release.tag_name.trim().to_string();
-    if parse_release_version(&latest_version).is_none() {
-        return Err(format!("GitHub 最新版本号无效：{}", latest_version));
+    let release = match chosen {
+        Some(release) => release,
+        None => fetch_latest_github_release(&client).await?,
+    };
+    let version = release.tag_name.trim().to_string();
+    if parse_release_version(&version).is_none() {
+        return Err("GitHub 最新版本号无效".into());
     }
-    if !is_release_version_newer(&current_version, &latest_version) {
-        return Ok(AppUpdateResult {
-            status: "up_to_date".to_string(),
-            current_version,
-            latest_version,
-            message: "当前已经是最新版本".to_string(),
-            notes: String::new(),
-            verification: "github_https".to_string(),
-        });
+    if !is_release_version_newer(current, &version) {
+        return Ok(None);
     }
-    let asset = select_github_update_asset(&release, asset_kind).ok_or_else(|| {
+    let asset = select_github_update_asset(&release, kind).ok_or_else(|| {
         format!(
             "GitHub Release {} 未找到{}（期望文件后缀 {}）",
-            latest_version,
-            asset_kind.label(),
-            asset_kind.asset_suffix()
+            version,
+            kind.label(),
+            kind.asset_suffix()
         )
     })?;
+    validate_github_asset_url(&asset.browser_download_url)?;
     verify_inferred_update_asset(&client, &release, asset).await?;
-    add_log(
-        "warn",
-        "更新",
-        &format!(
-            "发现未配置 updater 签名的更新 {}，等待用户确认是否通过 GitHub HTTPS 安装",
-            latest_version
-        ),
-    );
-    Ok(AppUpdateResult {
-        status: "available".to_string(),
-        current_version,
-        latest_version: latest_version.clone(),
-        message: format!("发现新版本 {}（未配置更新签名）", latest_version),
+    let asset = asset.clone();
+    Ok(Some(Candidate {
+        version,
         notes: release.body,
-        verification: "github_https".to_string(),
-    })
+        installer: Installer::Github(asset, kind),
+    }))
+}
+
+#[tauri::command]
+pub async fn check_app_update(
+    app: AppHandle,
+    channel: Option<update_notes::UpdateChannel>,
+) -> Result<AppUpdateResult, String> {
+    let network = UpdateNetwork::detect().await;
+    let current = env!("CARGO_PKG_VERSION");
+    if let Some(found) = candidate(&app, &network, channel.unwrap_or_default()).await? {
+        let result = found.info(&update_cache(&app)?);
+        add_log("info", "更新", &result.message);
+        Ok(result)
+    } else {
+        Ok(AppUpdateResult {
+            status: "up_to_date".into(),
+            current_version: current.into(),
+            latest_version: current.into(),
+            message: "已是当前渠道最新版本".into(),
+            notes: String::new(),
+            staged: false,
+            can_stage: false,
+            verification: if embedded_updater_public_key().is_some() {
+                "signed"
+            } else {
+                "github_https"
+            }
+            .into(),
+        })
+    }
+}
+
+// Serialise both paths. A background request can never launch an installer,
+// and cancellation only applies to background transfers.
+static UPDATE_LOCK: TokioMutex<()> = TokioMutex::const_new(());
+static PREPARING: Mutex<Option<tokio_util::sync::CancellationToken>> = Mutex::new(None);
+
+#[tauri::command]
+pub fn cancel_update_download() {
+    if let Some(token) = PREPARING.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        token.cancel();
+    }
+}
+
+#[tauri::command]
+pub async fn prepare_app_update(
+    app: AppHandle,
+    expected_version: String,
+    channel: Option<update_notes::UpdateChannel>,
+    on_progress: Channel<UpdateProgress>,
+) -> Result<AppUpdateResult, String> {
+    let _guard = UPDATE_LOCK
+        .try_lock()
+        .map_err(|_| "已有更新正在下载或安装")?;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    *PREPARING.lock().unwrap_or_else(|e| e.into_inner()) = Some(cancel.clone());
+    let result = tokio::select! {
+        _ = cancel.cancelled() => Err("已取消预下载".into()),
+        result = run_update(app, expected_version, channel.unwrap_or_default(), on_progress, false) => result,
+    };
+    *PREPARING.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    result
 }
 
 #[tauri::command]
 pub async fn install_app_update(
     app: AppHandle,
     expected_version: String,
+    channel: Option<update_notes::UpdateChannel>,
     on_progress: Channel<UpdateProgress>,
 ) -> Result<AppUpdateResult, String> {
-    static INSTALL: TokioMutex<()> = TokioMutex::const_new(());
-    let _guard = INSTALL.try_lock().map_err(|_| "已有更新正在下载或安装")?;
+    let _guard = UPDATE_LOCK
+        .try_lock()
+        .map_err(|_| "已有更新正在下载或安装")?;
+    run_update(
+        app,
+        expected_version,
+        channel.unwrap_or_default(),
+        on_progress,
+        true,
+    )
+    .await
+}
+
+async fn run_update(
+    app: AppHandle,
+    expected_version: String,
+    channel: update_notes::UpdateChannel,
+    on_progress: Channel<UpdateProgress>,
+    install: bool,
+) -> Result<AppUpdateResult, String> {
     let send = |event| {
         let _ = on_progress.send(event);
     };
     let mut progress = Progress::new(&send);
     progress.phase("checking", "正在核对更新版本");
     let network = UpdateNetwork::detect().await;
-    let cache = app
-        .path()
-        .app_cache_dir()
-        .map_err(|_| "无法定位更新缓存目录")?
-        .join("updates");
-    let result = if let Some(public_key) = embedded_updater_public_key() {
-        install_signed_app_update(
-            app,
-            expected_version,
-            &network,
-            &cache,
-            public_key,
-            &mut progress,
-        )
-        .await
-    } else {
-        install_unsigned_app_update(app, expected_version, &network, &cache, &mut progress).await
-    };
-    if let Err(error) = &result {
+    let cache = update_cache(&app)?;
+    let found = candidate(&app, &network, channel)
+        .await?
+        .ok_or("当前没有可安装的新版本，请重新检查更新")?;
+    if !is_release_version_newer(env!("CARGO_PKG_VERSION"), &found.version)
+        || !update_versions_match(&expected_version, &found.version)
+    {
+        return Err(format!(
+            "可用版本已从 {} 变更为 {}，请重新确认后安装",
+            expected_version, found.version
+        ));
+    }
+    let (url, size, verification) = found.source();
+    let ready = update_download::ready_path(&cache, url, &verification);
+    if !install && ready.is_none() {
+        return Err("此版本缺少可复核的校验信息，只支持手动下载安装".into());
+    }
+    let mut info = found.info(&cache);
+    if install {
+        add_log(
+            "info",
+            "更新",
+            &format!("用户已确认安装 {}（{}）", found.version, info.verification),
+        );
+    }
+    let bytes = update_download::download(
+        &network.client()?,
+        url,
+        size,
+        verification,
+        &cache,
+        &mut progress,
+    )
+    .await
+    .inspect_err(|error| {
         add_log(
             "error",
             "更新",
-            &format!("更新失败（已接收 {} 字节）：{error}", progress.downloaded),
-        );
+            &format!(
+                "下载或校验失败（已接收 {} 字节）：{error}",
+                progress.downloaded
+            ),
+        )
+    })?;
+    if !install {
+        update_download::stage_verified(ready.as_deref().ok_or("不能缓存此版本")?, &bytes).await?;
+        info.staged = true;
+        info.message = format!("{} 已下载并校验，等待确认安装", found.version);
+        add_log("info", "更新", &info.message);
+        return Ok(info);
     }
-    result
-}
-
-async fn install_signed_app_update(
-    app: AppHandle,
-    expected_version: String,
-    network: &UpdateNetwork,
-    cache: &Path,
-    public_key: &str,
-    progress: &mut Progress<'_>,
-) -> Result<AppUpdateResult, String> {
-    let current_version = env!("CARGO_PKG_VERSION").to_string();
-    let update = available_app_update(&app, network)
-        .await?
-        .ok_or_else(|| "当前没有可安装的新版本，请重新检查更新".to_string())?;
-    let latest_version = update.version.clone();
-    if !is_release_version_newer(&current_version, &latest_version) {
-        return Err("更新版本不高于当前版本，请重新检查更新".to_string());
+    match found.installer {
+        Installer::Signed(update, _) => {
+            progress.phase("installing", "签名验证通过，正在安装");
+            update
+                .install(&bytes)
+                .map_err(|_| "签名验证已通过，但无法安装更新，请检查应用目录权限和磁盘空间")?;
+            #[cfg(target_os = "macos")]
+            clear_macos_application_quarantine()?;
+            if let Some(path) = ready {
+                let _ = tokio::fs::remove_file(path).await;
+            }
+            add_log(
+                "info",
+                "更新",
+                &format!("版本 {} 已安装，正在重启应用", found.version),
+            );
+            app.restart();
+        }
+        Installer::Github(asset, kind) => {
+            progress.phase("installing", "更新包校验通过，正在启动安装程序");
+            install_unsigned_app_update(&app, &asset, kind, &bytes).await?;
+            if let Some(path) = ready {
+                let _ = tokio::fs::remove_file(path).await;
+            }
+            info.status = "installed".into();
+            info.message = format!("版本 {} 已下载，正在安装并重启应用", found.version);
+            info.staged = false;
+            add_log("info", "更新", &info.message);
+            Ok(info)
+        }
     }
-    if !update_versions_match(&expected_version, &latest_version) {
-        return Err(format!(
-            "可用版本已从 {} 变更为 {}，请重新确认后安装",
-            expected_version, latest_version
-        ));
-    }
-
-    add_log(
-        "info",
-        "更新",
-        &format!(
-            "用户已确认安装版本 {}，开始下载并验证更新签名",
-            latest_version
-        ),
-    );
-
-    let bytes = update_download::download(
-        &network.client()?,
-        update.download_url.as_str(),
-        None,
-        Verification::Signed {
-            public_key,
-            signature: &update.signature,
-        },
-        cache,
-        progress,
-    )
-    .await?;
-    progress.phase("installing", "签名验证通过，正在安装");
-    add_log(
-        "info",
-        "更新",
-        &format!("版本 {} 的更新签名验证通过，开始安装", latest_version),
-    );
-
-    update
-        .install(&bytes)
-        .map_err(|_| "签名验证已通过，但无法安装更新，请检查应用目录权限和磁盘空间")?;
-
-    #[cfg(target_os = "macos")]
-    {
-        clear_macos_application_quarantine()?;
-    }
-
-    add_log(
-        "info",
-        "更新",
-        &format!("版本 {} 已安装，正在重启应用", latest_version),
-    );
-    app.restart();
 }
 
 async fn install_unsigned_app_update(
-    app: AppHandle,
-    expected_version: String,
-    network: &UpdateNetwork,
-    cache: &Path,
-    progress: &mut Progress<'_>,
-) -> Result<AppUpdateResult, String> {
-    let current_version = env!("CARGO_PKG_VERSION").to_string();
-    let asset_kind = current_update_asset_kind()?;
-    let client = network.client()?;
-    let release = fetch_latest_github_release(&client).await?;
-    let latest_version = release.tag_name.trim().to_string();
-    if !is_release_version_newer(&current_version, &latest_version) {
-        return Err("当前没有可安装的新版本，请重新检查更新".to_string());
-    }
-    if !update_versions_match(&expected_version, &latest_version) {
-        return Err(format!(
-            "可用版本已从 {} 变更为 {}，请重新确认后安装",
-            expected_version, latest_version
-        ));
-    }
-    let asset = select_github_update_asset(&release, asset_kind).ok_or_else(|| {
-        format!(
-            "GitHub Release {} 未找到{}（期望文件后缀 {}）",
-            latest_version,
-            asset_kind.label(),
-            asset_kind.asset_suffix()
-        )
-    })?;
-    verify_inferred_update_asset(&client, &release, asset).await?;
-
-    add_log(
-        "warn",
-        "更新",
-        &format!(
-            "用户已确认安装未配置 updater 签名的版本 {}，从 GitHub HTTPS 下载 {}",
-            latest_version, asset.name
-        ),
-    );
-    let bytes = update_download::download(
-        &client,
-        &asset.browser_download_url,
-        asset.size,
-        Verification::Release {
-            kind: asset_kind,
-            digest: asset.digest.as_deref(),
-        },
-        cache,
-        progress,
-    )
-    .await?;
-    let (dir, package_path) = stage_installer(&asset.name, &bytes).await?;
-    progress.phase("installing", "更新包校验通过，正在启动安装程序");
-    start_unsigned_update_installer(asset_kind, &package_path)?;
-    // The external installer consumes its files after this process exits.
+    app: &AppHandle,
+    asset: &GithubReleaseAsset,
+    kind: UpdateAssetKind,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let (dir, package_path) = stage_installer(&asset.name, bytes).await?;
+    start_unsigned_update_installer(kind, &package_path)?;
     let _ = dir.keep();
-    add_log(
-        "info",
-        "更新",
-        &format!(
-            "版本 {} 已下载，安装完成后将解除 macOS 隔离属性并重启应用",
-            latest_version
-        ),
-    );
-
     let app_to_exit = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_millis(500)).await;
         app_to_exit.exit(0);
     });
-
-    Ok(AppUpdateResult {
-        status: "installed".to_string(),
-        current_version,
-        latest_version: latest_version.clone(),
-        message: format!("版本 {} 已下载，正在安装并重启应用", latest_version),
-        notes: release.body,
-        verification: "github_https".to_string(),
-    })
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

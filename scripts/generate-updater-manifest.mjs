@@ -88,7 +88,9 @@ async function main() {
     releaseVersion: process.env.HOMENET_RELEASE_VERSION,
     releaseTag: process.env.HOMENET_RELEASE_TAG,
     repository: process.env.GITHUB_REPOSITORY,
-    notes: process.env.HOMENET_RELEASE_NOTES ?? "",
+    notes: process.env.HOMENET_RELEASE_NOTES_FILE
+      ? await readFile(process.env.HOMENET_RELEASE_NOTES_FILE, "utf8")
+      : process.env.HOMENET_RELEASE_NOTES ?? "",
   });
 
   console.log(`Generated updater manifest ${outputPath}`);

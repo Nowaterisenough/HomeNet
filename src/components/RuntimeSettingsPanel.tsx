@@ -2,7 +2,8 @@ import { useId } from "react";
 import { Info } from "lucide-react";
 import SelectionIndicator from "./SelectionIndicator";
 import type { ThemeMode } from "../types";
-import { downloadInfo, type UpdateProgress } from "../utils/updateProgress";
+import { downloadInfo } from "../utils/updateProgress";
+import type { AppUpdates } from "../hooks/useAppUpdates";
 import { formatUptime } from "../utils/presentation";
 
 const themeOptions = [
@@ -74,19 +75,8 @@ interface RuntimeSettingsPanelProps {
   version: string;
   autoStartEnabled: boolean;
   autoStartSaving: boolean;
-  autoUpdateCheckEnabled: boolean;
-  autoUpdateCheckSaving: boolean;
-  updateChecking: boolean;
-  updateInstalling: boolean;
-  updateProgress: UpdateProgress | null;
-  updateStatusMessage: string;
-  updateStatusType: "normal" | "success" | "error";
-  restarting: boolean;
-  availableUpdateVersion: string;
+  updates: AppUpdates;
   onToggleAutostart: (enabled: boolean) => void;
-  onToggleAutoUpdateCheck: (enabled: boolean) => void;
-  onUpdateAction: () => void;
-  onRestart: () => void;
   theme: ThemeMode;
   onThemeChange: (theme: ThemeMode) => void;
 }
@@ -96,23 +86,18 @@ export default function RuntimeSettingsPanel({
   version,
   autoStartEnabled,
   autoStartSaving,
-  autoUpdateCheckEnabled,
-  autoUpdateCheckSaving,
-  updateChecking,
-  updateInstalling,
-  updateProgress,
-  updateStatusMessage,
-  updateStatusType,
-  restarting,
-  availableUpdateVersion,
+  updates,
   onToggleAutostart,
-  onToggleAutoUpdateCheck,
-  onUpdateAction,
-  onRestart,
   theme,
   onThemeChange,
 }: RuntimeSettingsPanelProps) {
-  const updateBusy = updateChecking || updateInstalling || restarting;
+  const {
+    activity, progress: updateProgress, busy: updateBusy, available, message: updateStatusMessage,
+    tone: updateStatusType, prefs, changePrefs,
+  } = updates;
+  const updateInstalling = activity === "installing" || activity === "staging";
+  const restarting = activity === "restarting";
+  const updateChecking = activity === "checking";
   const download =
     updateProgress && ["downloading", "retrying"].includes(updateProgress.phase)
       ? downloadInfo(updateProgress)
@@ -129,8 +114,8 @@ export default function RuntimeSettingsPanel({
       )[updateProgress?.phase ?? "checking"]
     : updateChecking
       ? "正在检查"
-      : availableUpdateVersion
-        ? "安装更新"
+      : available
+        ? available.staged ? "重启以更新" : "安装更新"
         : "检查更新";
 
   return (
@@ -152,14 +137,6 @@ export default function RuntimeSettingsPanel({
           disabled={autoStartSaving}
           onChange={onToggleAutostart}
         />
-        <PreferenceRow
-          label="自动检查更新"
-          help="每 6 小时检查新版本，安装前由你确认。"
-          options={onOffOptions}
-          value={autoUpdateCheckEnabled}
-          disabled={autoUpdateCheckSaving}
-          onChange={onToggleAutoUpdateCheck}
-        />
         <div>
           <dt>运行时长</dt>
           <dd>{formatUptime(uptime)}</dd>
@@ -171,15 +148,18 @@ export default function RuntimeSettingsPanel({
             <button
               className="text-button"
               type="button"
-              disabled={updateBusy || autoStartSaving || autoUpdateCheckSaving}
-              onClick={onRestart}
+              disabled={updateBusy || autoStartSaving || updates.saving}
+              onClick={updates.restart}
             >
               {restarting ? "正在重启" : "重启"}
             </button>
           </dd>
         </div>
+      </dl>
+      <h2 className="settings-section">软件更新</h2>
+      <dl className="runtime-list">
         <div className="settings-update-row">
-          <dt>检查更新</dt>
+          <dt>版本状态</dt>
           <dd>
             <div className="update-detail">
               <div className="update-line">
@@ -187,7 +167,7 @@ export default function RuntimeSettingsPanel({
                   role="status"
                   className={`update-message update-${updateStatusType}`}
                 >
-                  {updateStatusMessage}
+                  {updateStatusMessage || (updates.enabled ? "已启用自动检查" : "手动检查")}
                 </span>
                 {download && (
                   <span className="update-transfer">
@@ -208,16 +188,60 @@ export default function RuntimeSettingsPanel({
                 />
               )}
             </div>
-            <button
-              className="text-button"
-              type="button"
-              disabled={updateBusy}
-              onClick={onUpdateAction}
-            >
-              {updateButtonLabel}
+            {activity === "staging" ? (
+              <button className="text-button" type="button" disabled={updates.stopping} onClick={updates.cancelDownload}>
+                {updates.stopping ? "正在取消" : "取消下载"}
+              </button>
+            ) : (
+              <button className="text-button" type="button" disabled={updateBusy} onClick={updates.action}>
+                {updateButtonLabel}
+              </button>
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt>更新内容</dt>
+          <dd>
+            <button className="text-button" type="button" disabled={version === "--" || activity === "installing"} onClick={updates.browse}>
+              打开
             </button>
           </dd>
         </div>
+        <PreferenceRow
+          label="何时显示更新内容"
+          help="关闭自动展示后，仍可从上方手动查看。"
+          options={[{value: "before", label: "更新前"}, {value: "after", label: "更新后"}, {value: "off", label: "关闭"}] as const}
+          value={prefs.when} onChange={(when) => changePrefs({when})}
+        />
+        <PreferenceRow
+          label="顶栏更新按钮" options={onOffOptions}
+          value={prefs.badge} onChange={(badge) => changePrefs({badge})}
+        />
+        <PreferenceRow
+          label="自动检查更新"
+          help="启动后及指定间隔检查新版本。安装和重启前始终由你确认。"
+          options={onOffOptions} value={updates.enabled}
+          disabled={updates.saving || updateBusy} onChange={updates.toggleCheck}
+        />
+        <PreferenceRow
+          label="检查间隔"
+          options={[{value: "30", label: "30 分钟"}, {value: "60", label: "1 小时"},
+            {value: "360", label: "6 小时"}, {value: "1440", label: "24 小时"}] as const}
+          value={prefs.interval} disabled={!updates.enabled || updateBusy}
+          onChange={(interval) => changePrefs({interval})}
+        />
+        <PreferenceRow
+          label="更新渠道"
+          help="只选正式发布。每日版在 UTC 20:00 选版，稳定版在每周一选择发布已满三天的版本。"
+          options={[{value: "every", label: "每个版本"}, {value: "daily", label: "每日版"}, {value: "stable", label: "稳定版"}] as const}
+          value={prefs.channel} disabled={updateBusy}
+          onChange={(channel) => changePrefs({channel})}
+        />
+        <PreferenceRow
+          label="自动下载更新" help="每 24 小时最多预下载一次有签名或 SHA-256 的更新。下载完成后不自动安装。"
+          options={onOffOptions} value={prefs.autoDownload} disabled={!updates.enabled || updateBusy}
+          onChange={(autoDownload) => changePrefs({autoDownload})}
+        />
       </dl>
     </section>
   );
