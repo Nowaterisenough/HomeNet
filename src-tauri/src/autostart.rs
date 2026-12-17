@@ -80,7 +80,7 @@ fn command_output_without_window(
 #[cfg(target_os = "windows")]
 fn set_autostart_windows(enabled: bool) -> Result<(), String> {
     let exe_path = std::env::current_exe().map_err(|e| format!("无法获取程序路径: {}", e))?;
-    let exe_str = exe_path.to_string_lossy().to_string();
+    let exe_str = format!("\"{}\"", exe_path.display());
 
     let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
     let value_name = "HomeNet";

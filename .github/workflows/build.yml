@@ -105,10 +105,10 @@ jobs:
           - label: Windows x64
             runner: windows-latest
             rustTarget: x86_64-pc-windows-msvc
-            args: --target x86_64-pc-windows-msvc --bundles nsis
+            args: --target x86_64-pc-windows-msvc --no-bundle
             portableGlob: src-tauri/target/x86_64-pc-windows-msvc/release/HomeNet.exe
-            installerGlob: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
-            updaterGlob: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+            installerGlob: src-tauri/target/x86_64-pc-windows-msvc/release/HomeNet.exe
+            updaterGlob: src-tauri/target/x86_64-pc-windows-msvc/release/HomeNet.exe
             artifactName: HomeNet-windows-x64
             portableSuffix: windows-x64-portable.zip
             installerSuffix: windows-x64-setup.exe
@@ -164,7 +164,7 @@ jobs:
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
 
       - name: Build Tauri app
-        if: ${{ github.event_name == 'pull_request' }}
+        if: runner.os == 'macOS' && github.event_name == 'pull_request'
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -172,7 +172,7 @@ jobs:
           args: ${{ matrix.args }}
 
       - name: Build Tauri app for release
-        if: ${{ github.event_name != 'pull_request' }}
+        if: runner.os == 'macOS' && github.event_name != 'pull_request'
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -182,6 +182,25 @@ jobs:
           TAURI_CONFIG_ARGS: ${{ needs.metadata.outputs.updater_enabled == 'true' && '--config src-tauri/tauri.updater.conf.json' || '' }}
         with:
           args: ${{ matrix.args }} ${{ needs.metadata.outputs.updater_enabled == 'true' && '--config src-tauri/tauri.updater.conf.json' || '' }}
+
+      - name: Build self-installing Windows executable
+        if: runner.os == 'Windows'
+        env:
+          HOMENET_UPDATER_PUBLIC_KEY: ${{ secrets.HOMENET_UPDATER_PUBLIC_KEY }}
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+        run: pnpm tauri build ${{ matrix.args }}
+
+      - name: Verify Windows install, launch and uninstall
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/test-windows-install.ps1 -Executable '${{ matrix.installerGlob }}'
+
+      - name: Sign Windows updater executable
+        if: runner.os == 'Windows' && github.event_name != 'pull_request' && needs.metadata.outputs.updater_enabled == 'true'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: pnpm tauri signer sign '${{ matrix.updaterGlob }}'
 
       - name: Verify macOS app bundle
         if: runner.os == 'macOS'
@@ -210,7 +229,9 @@ jobs:
                   throw "压缩应用目录失败: ${sourcePath}"
                 }
               } else {
-                Compress-Archive -LiteralPath $sourcePath -DestinationPath $target -Force
+                $marker = Join-Path $env:RUNNER_TEMP 'HomeNet.portable'
+                New-Item -ItemType File -Path $marker -Force | Out-Null
+                Compress-Archive -LiteralPath $sourcePath,$marker -DestinationPath $target -Force
               }
             } else {
               Copy-Item -LiteralPath $sourcePath -Destination $target

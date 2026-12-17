@@ -13,6 +13,8 @@ mod status_snapshot;
 mod tray;
 mod webdav;
 mod window_chrome;
+#[cfg(windows)]
+mod windows_install;
 
 use std::{collections::HashMap, sync::Mutex, time::Duration};
 use tokio::time::Instant;
@@ -28,6 +30,12 @@ pub use config::LogEntry;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    let instance = match windows_install::start() {
+        windows_install::Startup::Exit => return,
+        windows_install::Startup::Run(instance) => instance,
+    };
+
     // Record process start time (used for uptime in runtime status).
     commands::record_start_time();
 
@@ -121,7 +129,11 @@ pub fn run() {
             tray::take_main_page,
             tray::quit_app,
         ])
-        .setup(|app| {
+        .setup(move |app| {
+            #[cfg(windows)]
+            if let Some(instance) = instance {
+                instance.listen(app.handle().clone());
+            }
             // -- close-to-tray: hide window instead of closing ----------
             if let Some(window) = app.get_webview_window("main") {
                 window_chrome::install_close_handler(&window);

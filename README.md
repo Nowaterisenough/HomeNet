@@ -106,6 +106,12 @@ HomeNet 可以把一个本地目录作为 WebDAV 服务共享，并支持：
 
 WebDAV 使用 Basic Auth。通过公网访问时，请保持 WebDAV 仅监听本机，并使用 HomeNet 的 HTTPS 反向代理提供加密入口；不要直接把未加密的 WebDAV HTTP 端口暴露到公网。
 
+## Windows 安装
+
+双击 `HomeNet_v版本号_windows-x64-setup.exe`，点击“安装”即可在当前用户的 `%LOCALAPPDATA%\Programs\HomeNet` 安装并启动。点击“更改位置…”可选择其他文件夹，程序会自动补上 `HomeNet` 子目录。安装后可删除下载文件，通过开始菜单打开应用。
+
+再次运行下载文件时，新版本会沿用原安装目录升级，同版或旧版会打开已安装的 HomeNet。可在 Windows 的“设置 → 应用 → 已安装的应用”中卸载，个人设置会保留。便携版请完整解压 ZIP，将 `HomeNet.portable` 与 `HomeNet.exe` 放在同一目录。
+
 ## macOS 安装提示
 
 macOS 主窗口使用系统原生圆角、外沿、阴影和红黄绿按钮，内容延伸到隐藏的标题栏下方；不再叠加网页边框。窗口外观跟随应用的深色、浅色或系统主题。平台窗口配置位于 `src-tauri/tauri.macos.conf.json`，修改公共尺寸时需保持同步；Windows 的无边框布局和状态栏小窗不受影响。
