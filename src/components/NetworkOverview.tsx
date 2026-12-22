@@ -1,17 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowLeftRight,
-  Eye,
-  EyeOff,
   Plus,
   ChevronDown,
   ShieldAlert,
-  Check,
   ChevronRight,
   CircleCheck,
   CircleAlert,
   Cloud,
-  Copy,
   FolderOpen,
   MonitorSmartphone,
   RefreshCw,
@@ -35,7 +31,8 @@ import {
   serviceAction,
 } from "../utils/serviceHealth";
 import { useServiceActions } from "./ServiceActions";
-import NetworkGlobe from "./NetworkGlobe";
+import NetworkAddresses from "./NetworkAddresses";
+import { maskAddresses } from "../hooks/useAddressPrivacy";
 
 import PageHeading from "./PageHeading";
 import EditorDrawer from "./EditorDrawer";
@@ -91,7 +88,6 @@ export default function NetworkOverview({
   const [snapshot, setSnapshot] = useState<ServiceOverview | null>(null);
   const [failed, setFailed] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [copyMessage, setCopyMessage] = useState("");
   const [showIssues, setShowIssues] = useState(false);
   const generation = useRef(0);
 
@@ -119,11 +115,6 @@ export default function NetworkOverview({
       window.removeEventListener("homenet:logs-refresh", loadServices);
     };
   }, []);
-  useEffect(() => {
-    if (!copyMessage) return;
-    const timer = window.setTimeout(() => setCopyMessage(""), 2400);
-    return () => window.clearTimeout(timer);
-  }, [copyMessage]);
   async function refresh() {
     setRefreshing(true);
     try {
@@ -133,17 +124,6 @@ export default function NetworkOverview({
       setRefreshing(false);
     }
   }
-  async function copyAddress(label: string, address: string) {
-    try {
-      await navigator.clipboard.writeText(address);
-      setCopyMessage(`${label} 已复制`);
-    } catch {
-      setCopyMessage("复制失败，请选中地址手动复制");
-    }
-  }
-
-  const ipv4 = available ? status.public_ipv4.trim() : "";
-  const ipv6 = available ? status.public_ipv6.trim() : "";
   const services = snapshot?.services ?? [];
   const issues = serviceIssues(services);
   useLayoutEffect(() => {
@@ -262,14 +242,10 @@ export default function NetworkOverview({
       detail: web?.detail,
     },
   ] as const;
-  const addresses = [ipv4, ipv6];
-  const shown = (ip: string) =>
-    concealed && ip ? "•••• •••• ••••" : ip || "—";
   function displayLog(entry: LogEntry) {
-    if (!concealed) return entry;
-    const hide = (s: string) =>
-      addresses.reduce((v, ip) => (ip ? v.split(ip).join("••••") : v), s);
-    return { ...entry, message: hide(entry.message) };
+    return concealed
+      ? { ...entry, message: maskAddresses(entry.message, status) }
+      : entry;
   }
   return (
     <div className="overview-page">
@@ -336,73 +312,12 @@ export default function NetworkOverview({
           </>
         }
       />
-      <section className="network-hero" aria-label="公网地址">
-        <NetworkGlobe refreshing={refreshing} />
-        <div className="connection-state">
-          <i className={"status-dot" + (ipv4 || ipv6 ? "" : " is-muted")} />
-          <b>
-            {ipv4 && ipv6
-              ? "双栈网络"
-              : ipv4
-                ? "IPv4 网络"
-                : ipv6
-                  ? "IPv6 网络"
-                  : available
-                    ? "未获取公网地址"
-                    : "等待网络状态"}
-          </b>
-          <button
-            type="button"
-            aria-label={concealed ? "显示地址" : "隐藏地址"}
-            title={concealed ? "显示地址" : "隐藏地址"}
-            onClick={(e) => {
-              const block = e.currentTarget
-                .closest(".network-hero")
-                ?.querySelector(".addresses");
-              onToggleAddresses();
-              if (!matchMedia("(prefers-reduced-motion: reduce)").matches)
-                block?.animate(
-                  [
-                    { opacity: 0.25, filter: "blur(4px)" },
-                    { opacity: 1, filter: "blur(0px)" },
-                  ],
-                  { duration: 300, easing: "ease-out" },
-                );
-            }}
-          >
-            {concealed ? <EyeOff size={16} /> : <Eye size={16} />}
-          </button>
-        </div>
-        <div
-          className={
-            "addresses" + (shown(ipv6).length > 24 ? " long-address" : "")
-          }
-        >
-          {addresses.map((ip, i) => {
-            const label = "公网 IPv" + (i ? 6 : 4);
-            return (
-              <div className="address" key={label}>
-                <span>{label}</span>
-                <div>
-                  <output>{shown(ip)}</output>
-                  <button
-                    disabled={!ip}
-                    title={"复制" + label}
-                    aria-label={"复制" + label}
-                    onClick={() => copyAddress(label, ip)}
-                  >
-                    {copyMessage === label + " 已复制" ? (
-                      <Check size={16} />
-                    ) : (
-                      <Copy size={15} />
-                    )}
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </section>
+      <NetworkAddresses
+        status={available ? status : undefined}
+        concealed={concealed}
+        onToggleAddresses={onToggleAddresses}
+        refreshing={refreshing}
+      />
       {issues.length ? (
         <section>
           <div className="titleLine">
@@ -512,11 +427,6 @@ export default function NetworkOverview({
         >
           {issues.map(issueRow)}
         </EditorDrawer>
-      )}
-      {copyMessage && (
-        <div role="status" className="overview-toast">
-          {copyMessage}
-        </div>
       )}
     </div>
   );

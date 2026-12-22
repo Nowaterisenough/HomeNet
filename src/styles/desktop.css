@@ -1,54 +1,9 @@
-/* The tray has its own, denser palette. Dialogs live outside the main React root. */
+/* Keep window-specific dimensions out of the menu bar popover. */
 :root:has(.window-frame) {
-  --color-window-bg: light-dark(#f6f7fa, #17191e);
-  --color-card-bg: light-dark(#fff, #202329);
-  --color-sidebar: light-dark(#eceff5, #1e2026);
-  --font-mono: "SFMono-Regular", Menlo, "Cascadia Code", Consolas, monospace;
-  --color-primary: #477af6;
-  --color-primary-hover: #396ce8;
-  --color-primary-text: light-dark(#295fc9, #8cafff);
-  --color-on-primary: #fff;
-  --color-primary-soft: light-dark(#e1ebff, #2a3852);
-  --color-text-primary: light-dark(#1b202a, #f1f3f8);
-  --color-text-secondary: light-dark(#414b5b, #b8becb);
-  --color-text-muted: light-dark(#656e7d, #969da9);
-  --color-border: light-dark(#24396517, #e4ebff17);
-  --color-border-strong: light-dark(#24396533, #e7eeff30);
-  --color-soft: light-dark(#edf0f5, #2a2d34);
-  --color-input-bg: light-dark(#fff, #191c22);
-  --color-segment-active: light-dark(#fff, #3b3e46);
-  --color-success: light-dark(#137757, #51d0a1);
-  --color-error: light-dark(#be3942, #ff908b);
-  --color-warning: light-dark(#965711, #efb462);
-  --ease: cubic-bezier(0.23, 0.83, 0.24, 1);
-  --bounce: cubic-bezier(0.23, 0.86, 0.29, 1.17);
   --pad: 20px;
   --outer: 30px;
   --nav: 192px;
-  --radius-md: 15px;
   --bar: 74px;
-}
-body:has(.window-frame) {
-  font-synthesis: none;
-  font-family:
-    -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
-    "Microsoft YaHei", sans-serif;
-  font-variant-numeric: tabular-nums;
-}
-body:has(.window-frame) button {
-  transition:
-    background-color 0.17s,
-    border-color 0.17s,
-    color 0.17s,
-    transform 0.22s var(--bounce),
-    opacity 0.16s;
-}
-body:has(.window-frame) button:not(:disabled):active {
-  transform: scale(0.97);
-  transition-duration: 0.08s;
-}
-body:has(.window-frame) button:focus-visible {
-  outline-offset: -2px;
 }
 button:is(
   .settings-link,
@@ -98,13 +53,13 @@ button:is(
 .fold-trigger {
   margin-left: auto;
 }
-.app-brand {
+.sidebar .app-brand {
   height: 36px;
   margin: 9px 9px 24px;
   user-select: none;
   gap: 11px;
 }
-.app-brand strong {
+.sidebar .app-brand strong {
   font-size: 18px;
   font-weight: 650;
   letter-spacing: -0.55px;
@@ -200,7 +155,7 @@ button:is(
   display: grid;
   gap: 8px;
 }
-.titlebar-actions {
+.sidebar .titlebar-actions {
   display: flex;
   gap: 4px;
   align-items: center;
@@ -267,7 +222,7 @@ button:is(
 .folded .sidebar .fold-trigger {
   margin: 0;
 }
-.folded .titlebar-actions {
+.folded .sidebar .titlebar-actions {
   flex-direction: column-reverse;
 }
 .folded .settings-link {
@@ -413,7 +368,7 @@ button:is(
     height: 46px;
     min-height: 46px;
   }
-  .app-brand {
+  .sidebar .app-brand {
     margin: 6px 9px 17px;
   }
   .search-trigger {
@@ -445,13 +400,13 @@ button:is(
   .sidebar {
     padding: 12px 8px;
   }
-  .titlebar-actions {
+  .sidebar .titlebar-actions {
     flex-direction: column-reverse;
   }
   .settings-link {
     flex: none;
   }
-  .app-brand {
+  .sidebar .app-brand {
     margin: 8px auto 20px;
   }
   .sidebar button {

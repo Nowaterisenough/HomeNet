@@ -7,35 +7,37 @@
 }
 :root {
   color-scheme: dark;
-  --color-window-bg: light-dark(#f5f5f7, #1b1b1f);
-  --color-card-bg: light-dark(#ffffff, #242428);
-  --color-primary: light-dark(#626dca, #adb5ff);
-  --color-primary-hover: light-dark(#515db8, #c0c6ff);
-  --color-primary-text: light-dark(#5964bc, #b3baff);
-  --color-primary-soft: light-dark(#efeffb, #2d2e45);
-  --color-on-primary: light-dark(#ffffff, #202131);
-  --color-text-primary: light-dark(#27272d, #e9e9ed);
-  --color-text-secondary: light-dark(#62626d, #b9b9c3);
-  --color-text-muted: light-dark(#686874, #a5a5b1);
-  --color-border: light-dark(#e2e2e7, #36363e);
-  --color-border-strong: light-dark(#c9c9d2, #55555f);
-  --color-input-bg: var(--color-card-bg);
-  --color-soft: light-dark(#eeeef2, #2d2d33);
-  --color-segment-active: light-dark(#ffffff, #49494f);
+  --color-window-bg: light-dark(#f6f7fa, #17191e);
+  --color-card-bg: light-dark(#fff, #202329);
+  --color-sidebar: light-dark(#eceff5, #1e2026);
+  --font-mono: "SFMono-Regular", Menlo, "Cascadia Code", Consolas, monospace;
+  --color-primary: #477af6;
+  --color-primary-hover: #396ce8;
+  --color-primary-text: light-dark(#295fc9, #8cafff);
+  --color-on-primary: #fff;
+  --color-primary-soft: light-dark(#e1ebff, #2a3852);
+  --color-text-primary: light-dark(#1b202a, #f1f3f8);
+  --color-text-secondary: light-dark(#414b5b, #b8becb);
+  --color-text-muted: light-dark(#656e7d, #969da9);
+  --color-border: light-dark(#24396517, #e4ebff17);
+  --color-border-strong: light-dark(#24396533, #e7eeff30);
+  --color-soft: light-dark(#edf0f5, #2a2d34);
+  --color-input-bg: light-dark(#fff, #191c22);
+  --color-segment-active: light-dark(#fff, #3b3e46);
+  --color-success: light-dark(#137757, #51d0a1);
+  --color-error: light-dark(#be3942, #ff908b);
+  --color-warning: light-dark(#965711, #efb462);
+  --ease: cubic-bezier(0.23, 0.83, 0.24, 1);
+  --bounce: cubic-bezier(0.23, 0.86, 0.29, 1.17);
+  --radius-md: 15px;
   --color-selected: light-dark(#dedee5, #414146);
-  --color-success: light-dark(#218452, #69d99c);
   --color-success-soft: light-dark(#eaf8ef, #243a30);
-  --color-warning: light-dark(#9a681c, #e8ba79);
   --color-warning-soft: light-dark(#fff5e5, #3c3326);
-  --color-error: light-dark(#bd4553, #ef929d);
   --color-error-soft: light-dark(#ffedf0, #422b32);
   --shadow-panel: none;
   --shadow-soft: 0 18px 60px #00000040;
   --radius-sm: 7px;
-  --radius-md: 14px;
   --titlebar-height: 50px;
-  --font-mono:
-    "SFMono-Regular", "Cascadia Code", Consolas, "Liberation Mono", monospace;
 }
 :root[data-theme="system"] {
   color-scheme: light dark;
@@ -54,8 +56,11 @@ body,
   overflow: hidden;
 }
 body {
+  font-synthesis: none;
   font-family:
-    "Avenir Next", "Trebuchet MS", "PingFang SC", "Microsoft YaHei", sans-serif;
+    -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Microsoft YaHei", sans-serif;
+  font-variant-numeric: tabular-nums;
   font-size: 13px;
   line-height: 1.5;
   color: var(--color-text-primary);
@@ -70,6 +75,19 @@ textarea {
 }
 button {
   cursor: pointer;
+  transition:
+    background-color 0.17s,
+    border-color 0.17s,
+    color 0.17s,
+    transform 0.22s var(--bounce),
+    opacity 0.16s;
+}
+button:not(:disabled):active {
+  transform: scale(0.97);
+  transition-duration: 0.08s;
+}
+button:focus-visible {
+  outline-offset: -2px;
 }
 button:disabled {
   cursor: not-allowed;

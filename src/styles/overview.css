@@ -1,9 +1,3 @@
-.tray-issue-button {
-  border-radius: 6px;
-  padding: 2px 7px;
-  color: var(--color-error);
-  background: var(--color-error-soft);
-}
 .window-frame .overview-page {
   display: grid;
   grid-template-rows: auto minmax(145px, 0.78fr) auto minmax(216px, 1.14fr);

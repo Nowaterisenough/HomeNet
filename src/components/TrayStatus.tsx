@@ -2,10 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeftRight,
   ArrowUpRight,
-  Check,
+  CircleAlert,
+  CircleCheck,
   ChevronRight,
   Cloud,
-  Copy,
+  ShieldAlert,
   FolderOpen,
   RefreshCw,
   ScrollText,
@@ -19,8 +20,16 @@ import { useSwitchMotion } from "../hooks/useSwitchMotion";
 import SelectionIndicator from "./SelectionIndicator";
 import type { AppPage, ServiceSummary, TraySnapshot } from "../types";
 import { formatUptime, statusTone } from "../utils/presentation";
-import { serviceIssue, serviceIssues } from "../utils/serviceHealth";
-import { formatSyncTime } from "../utils/time";
+import {
+  serviceIssue,
+  serviceIssues,
+  issueDescription,
+  repairKind,
+} from "../utils/serviceHealth";
+import { logModule, logLevel } from "../utils/logs";
+import { maskAddresses, useAddressPrivacy } from "../hooks/useAddressPrivacy";
+import NetworkAddresses from "./NetworkAddresses";
+import { relativeTime, formatSyncTime } from "../utils/time";
 
 type TrayTab = "overview" | "services" | "logs";
 const tabs = [
@@ -57,44 +66,107 @@ function readTrayView(): {
   }
 }
 
+const categories = {
+  devices: { name: "设备与 DDNS", icon: Cloud },
+  forward: { name: "端口转发", icon: ArrowLeftRight },
+  proxy: { name: "反向代理", icon: Workflow },
+  webdav: { name: "文件服务", icon: FolderOpen },
+} as const;
+
+function category(page: AppPage) {
+  return page === "devices" || page === "forward" || page === "proxy"
+    ? categories[page]
+    : categories.webdav;
+}
+
 function ServiceRow({
   service,
   onOpen,
+  conceal,
 }: {
   service: ServiceSummary;
   onOpen: (page: AppPage) => void;
+  conceal: (value: string) => string;
 }) {
   const issue = serviceIssue(service);
-  const Icon =
-    service.page === "devices"
-      ? Cloud
-      : service.page === "forward"
-        ? ArrowLeftRight
-        : service.page === "proxy"
-          ? Workflow
-          : FolderOpen;
+  const Icon = category(service.page).icon;
+  const tone =
+    issue?.tone || (service.enabled ? statusTone(service.status) : "neutral");
+  const status = issue
+    ? issueDescription(service)
+    : tone === "success" && service.page === "devices"
+      ? "已同步"
+      : service.status === "正常"
+        ? "运行中"
+        : service.status;
   return (
-    <button className="tray-service" onClick={() => onOpen(service.page)}>
-      <span className="tray-service-icon">
-        <Icon size={18} />
-      </span>
+    <button
+      className="tray-service"
+      onClick={() => onOpen(service.page)}
+      title={conceal(
+        [service.name, service.detail, service.status].join(" · "),
+      )}
+    >
+      <Icon size={17} />
       <span className="tray-service-copy">
-        <strong>{service.name}</strong>
-        <small>{service.detail}</small>
-        <span
-          className={`state-label tone-${issue?.tone || (service.enabled ? statusTone(service.status) : "neutral")}`}
-        >
-          <span className="status-dot" />
-          {issue?.label || service.status}
-        </span>
+        <strong className="clip">{conceal(service.name)}</strong>
+        <small>{conceal(service.detail)}</small>
+      </span>
+      <span className={"state-label tone-" + tone}>
+        <i className="status-dot" />
+        {conceal(status)}
       </span>
       <ChevronRight size={14} />
     </button>
   );
 }
 
+function serviceRows(snapshot: TraySnapshot | null) {
+  const runtime = snapshot?.runtime;
+  const file = snapshot?.services.find((s) => s.page === "webdav");
+  function count(value?: number, total?: number) {
+    if (total === undefined || value === undefined) return "—";
+    if (!total) return "暂无规则";
+    return value + " / " + total + " 条已启用";
+  }
+  return [
+    {
+      page: "devices",
+      value: !snapshot
+        ? "—"
+        : snapshot.binding_count
+          ? count(snapshot.enabled_binding_count, snapshot.binding_count)
+          : "暂无绑定",
+      hint: runtime?.ddns_status,
+    },
+    {
+      page: "forward",
+      value: count(runtime?.enabled_rule_count, runtime?.rule_count),
+    },
+    {
+      page: "proxy",
+      value: count(
+        runtime?.enabled_reverse_proxy_rule_count,
+        runtime?.reverse_proxy_rule_count,
+      ),
+    },
+    {
+      page: "webdav",
+      value: !file
+        ? "—"
+        : file.status.startsWith("异常")
+          ? "异常"
+          : file.status === "运行中"
+            ? "WebDAV · " + snapshot?.enabled_account_count + " 个账号"
+            : file.status,
+      hint: file?.detail,
+    },
+  ] as const;
+}
+
 export default function TrayStatus() {
   useTheme();
+  const { concealed, toggleAddresses } = useAddressPrivacy();
   const [view, setView] = useState(readTrayView);
   const { tab, filter } = view;
   const panel = useSwitchMotion<HTMLElement>(tab);
@@ -104,10 +176,10 @@ export default function TrayStatus() {
   const [snapshot, setSnapshot] = useState<TraySnapshot | null>(null);
   const [active, setActive] = useState(!currentTauriWindow());
   const [loading, setLoading] = useState(false);
+  const [manualRefresh, setManualRefresh] = useState(false);
   const [error, setError] = useState("");
   const [actionError, setActionError] = useState("");
-  const [updatedAt, setUpdatedAt] = useState("");
-  const [copied, setCopied] = useState("");
+  const [updatedAt, setUpdatedAt] = useState(0);
   useEffect(() => {
     try {
       localStorage.setItem("homenet:tray-view", JSON.stringify(view));
@@ -120,6 +192,10 @@ export default function TrayStatus() {
 
   const refresh = useCallback(async (allowCached = true) => {
     if (busy.current) return;
+    if (!allowCached) {
+      setActionError("");
+      setManualRefresh(true);
+    }
     busy.current = true;
     setLoading(true);
     try {
@@ -128,14 +204,16 @@ export default function TrayStatus() {
       });
       if (!alive.current) return;
       setSnapshot(next);
-      setUpdatedAt(new Date().toLocaleTimeString("zh-CN", { hour12: false }));
+      setUpdatedAt(Date.now());
       setError("");
     } catch {
-      if (alive.current)
-        setError("暂时无法读取状态，请重试。已有数据为上次刷新结果。");
+      if (alive.current) setError("无法读取本机服务状态");
     } finally {
       busy.current = false;
-      if (alive.current) setLoading(false);
+      if (alive.current) {
+        setLoading(false);
+        setManualRefresh(false);
+      }
     }
   }, []);
 
@@ -185,27 +263,12 @@ export default function TrayStatus() {
     return () => window.clearInterval(timer);
   }, [active, refresh]);
 
-  useEffect(() => {
-    if (!copied) return;
-    const timer = window.setTimeout(() => setCopied(""), 2000);
-    return () => window.clearTimeout(timer);
-  }, [copied]);
-
   async function openPage(page: AppPage = "overview") {
     setActionError("");
     try {
       await invokeCommand("open_main_window", { page });
     } catch {
       setActionError("无法打开主窗口，请通过托盘菜单重试。");
-    }
-  }
-
-  async function copyAddress(value: string) {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(value);
-    } catch {
-      setActionError("复制失败，请选中地址手动复制。");
     }
   }
 
@@ -221,9 +284,6 @@ export default function TrayStatus() {
   const enabledServices =
     snapshot?.services.filter((service) => service.enabled) ?? [];
   const issues = serviceIssues(snapshot?.services ?? []);
-  const bindingIssues = issues.filter(
-    (issue) => issue.service.page === "devices",
-  );
   const displayedServices =
     filter === "issue"
       ? issues.map((item) => item.service)
@@ -235,51 +295,56 @@ export default function TrayStatus() {
     enabled: enabledServices.length,
     issue: issues.length,
   };
-  const metrics = [
-    {
-      label: "设备 DDNS",
-      value: snapshot?.enabled_binding_count,
-      total: snapshot?.binding_count,
-      page: "devices" as const,
-    },
-    {
-      label: "端口转发",
-      value: status?.enabled_rule_count,
-      total: status?.rule_count,
-      page: "forward" as const,
-    },
-    {
-      label: "反向代理",
-      value: status?.enabled_reverse_proxy_rule_count,
-      total: status?.reverse_proxy_rule_count,
-      page: "proxy" as const,
-    },
-  ];
+
+  const firstIssue = issues[0];
+  const conceal = (text: string) =>
+    concealed ? maskAddresses(text, status) : text;
+  const updated = updatedAt
+    ? new Date(updatedAt).toLocaleTimeString("zh-CN", { hour12: false })
+    : "";
+  const message =
+    actionError ||
+    (error && snapshot ? "状态未更新，当前显示上次结果。" : error);
+  const notice = message ? (
+    <div className="tray-error" role="alert">
+      <CircleAlert size={15} />
+      <span>{message}</span>
+      <button
+        className="text-button"
+        disabled={loading && !actionError}
+        onClick={() => (actionError ? setActionError("") : refresh(false))}
+      >
+        {actionError ? "关闭" : "重试"}
+      </button>
+    </div>
+  ) : null;
+  const feedback = manualRefresh
+    ? "正在刷新"
+    : loading && !snapshot
+      ? "正在读取"
+      : error
+        ? "状态未更新"
+        : updatedAt
+          ? relativeTime(updatedAt) + "更新"
+          : "等待连接";
 
   return (
     <div className="tray-shell">
       <header className="tray-header">
-        <div className="app-brand">
+        <div className="tray-brand">
           <Waypoints size={22} />
           <strong>HomeNet</strong>
         </div>
-        <div className="titlebar-actions">
+        <div className="tray-tools">
           <button
-            className="chrome-action"
+            className="status-refresh"
             aria-label="刷新状态"
-            title="刷新状态"
+            title={updated ? "上次更新 " + updated + " · 点击刷新" : "刷新状态"}
             disabled={loading}
             onClick={() => void refresh(false)}
           >
-            <RefreshCw size={16} className={loading ? "spinning" : ""} />
-          </button>
-          <button
-            className="chrome-action"
-            aria-label="打开主窗口"
-            title="打开主窗口"
-            onClick={() => openPage()}
-          >
-            <ArrowUpRight size={18} />
+            <span className={error ? "tone-error" : ""}>{feedback}</span>
+            <RefreshCw size={15} className={manualRefresh ? "spinning" : ""} />
           </button>
           <button
             className="chrome-action"
@@ -287,7 +352,7 @@ export default function TrayStatus() {
             title="偏好设置"
             onClick={() => openPage("settings")}
           >
-            <Settings size={16} />
+            <Settings size={17} />
           </button>
         </div>
       </header>
@@ -328,6 +393,7 @@ export default function TrayStatus() {
           </button>
         ))}
       </div>
+
       <main
         ref={panel}
         className="tray-content"
@@ -336,129 +402,120 @@ export default function TrayStatus() {
         aria-labelledby={`tab-${tab}`}
         tabIndex={0}
       >
-        <div className="tray-connection">
-          <span>
-            <span
-              className={`status-dot ${!snapshot || error ? "is-muted" : ""}`}
-            />
-            {error
-              ? "状态未更新"
-              : snapshot
-                ? "本机服务已连接"
-                : loading
-                  ? "正在读取状态"
-                  : "等待连接"}
-          </span>
-          {issues.length > 0 && (
-            <button
-              className="tray-issue-button"
-              onClick={() => setView({ tab: "services", filter: "issue" })}
-            >
-              {issues.length} 项异常
-            </button>
-          )}
-          <small>
-            {loading
-              ? "刷新中…"
-              : updatedAt
-                ? `${updatedAt} 更新`
-                : "每 15 秒刷新"}
-          </small>
-        </div>
-        {error || actionError ? (
-          <p className="status-message msg-error" role="status">
-            {actionError || error}
-          </p>
-        ) : null}
+        {tab !== "overview" && notice}
         {tab === "overview" ? (
-          <>
-            <section className="tray-metrics" aria-label="运行概览">
-              {metrics.map((metric) => (
-                <button
-                  key={metric.label}
-                  onClick={() => openPage(metric.page)}
-                >
-                  <span>{metric.label}</span>
-                  <strong>
-                    {metric.value ?? "—"}
-                    <small>
-                      {metric.total === undefined ? "" : ` / ${metric.total}`}
-                    </small>
-                  </strong>
-                  <small>已启用 / 全部</small>
-                </button>
-              ))}
-            </section>
-            <section className="panel tray-addresses" aria-label="网络地址">
-              <header className="tray-section-header">
-                <h2>网络地址</h2>
-                <span className="badge badge-neutral">
-                  {status?.public_ipv4 && status?.public_ipv6
-                    ? "双栈"
-                    : status?.public_ipv6
-                      ? "IPv6"
-                      : status?.public_ipv4
-                        ? "IPv4"
-                        : "等待获取"}
-                </span>
-              </header>
-              {[
-                ["公网 IPv4", status?.public_ipv4],
-                ["公网 IPv6", status?.public_ipv6],
-              ].map(([label, address]) => (
-                <div className="tray-address" key={label}>
-                  <div>
-                    <small>{label}</small>
-                    <p className="mono">{address || "尚未获取"}</p>
+          <div className="tray-overview">
+            <NetworkAddresses
+              status={status}
+              refreshing={manualRefresh}
+              stale={!!error}
+              concealed={concealed}
+              onToggleAddresses={toggleAddresses}
+            />
+            {notice ??
+              (firstIssue ? (
+                <section>
+                  <div className="titleLine">
+                    <h2>待处理</h2>
+                    <span className="count">{issues.length}</span>
+                    <button
+                      className="text-button"
+                      onClick={() =>
+                        setView({ tab: "services", filter: "issue" })
+                      }
+                    >
+                      {issues.length > 1 ? "查看全部" : "查看异常"}
+                      <ChevronRight size={14} />
+                    </button>
                   </div>
-                  <button
-                    className="chrome-action"
-                    aria-label={`复制${label}`}
-                    title={`复制${label}`}
-                    disabled={!address}
-                    onClick={() => address && copyAddress(address)}
-                  >
-                    {copied === address ? (
-                      <Check size={14} />
-                    ) : (
-                      <Copy size={14} />
-                    )}
-                  </button>
+                  <div className="panel">
+                    <button
+                      className="tray-problem"
+                      onClick={() => openPage(firstIssue.service.page)}
+                      title={conceal(
+                        firstIssue.service.name +
+                          " · " +
+                          issueDescription(firstIssue.service),
+                      )}
+                    >
+                      <span className={"problem-icon tone-" + firstIssue.tone}>
+                        {repairKind(firstIssue.service) === "cert" ? (
+                          <ShieldAlert size={17} />
+                        ) : (
+                          <CircleAlert size={17} />
+                        )}
+                      </span>
+                      <span className="subject">
+                        <strong className="clip">
+                          {conceal(firstIssue.service.name)}
+                        </strong>
+                        <small>
+                          {firstIssue.service.page === "devices"
+                            ? "DDNS"
+                            : category(firstIssue.service.page).name}
+                        </small>
+                      </span>
+                      <span
+                        className={"tray-reason clip tone-" + firstIssue.tone}
+                      >
+                        {conceal(issueDescription(firstIssue.service))}
+                      </span>
+                      <ChevronRight size={14} />
+                    </button>
+                  </div>
+                </section>
+              ) : (
+                <div className="panel tray-health" role="status">
+                  {!snapshot ? (
+                    <>
+                      <i className="status-dot is-muted" />
+                      正在读取服务状态
+                    </>
+                  ) : (
+                    <>
+                      <CircleCheck size={17} className="tone-success" />
+                      {enabledServices.length
+                        ? "暂无待处理事项"
+                        : "暂无已启用的服务"}
+                    </>
+                  )}
                 </div>
               ))}
-              <p className="tray-copy-feedback" role="status">
-                {copied ? "地址已复制" : ""}
-              </p>
-            </section>
-            <section className="panel tray-summary">
-              <button onClick={() => openPage("devices")}>
-                <Cloud size={17} />
-                <span>DDNS 状态</span>
-                <small
-                  className={`tone-${bindingIssues[0]?.tone || statusTone(status?.ddns_status || "")}`}
+            <section>
+              <div className="titleLine">
+                <h2>服务状态</h2>
+                <button
+                  className="text-button"
+                  onClick={() =>
+                    setView({ tab: "services", filter: "enabled" })
+                  }
                 >
-                  {bindingIssues.length
-                    ? `${bindingIssues.length} 项异常`
-                    : status?.ddns_status || "尚未获取"}
-                </small>
-                <ChevronRight size={13} />
-              </button>
-              <button onClick={() => setView({ ...view, tab: "services" })}>
-                <Waypoints size={17} />
-                <span>连接服务</span>
-                <small>
-                  {snapshot ? `${enabledServices.length} 项已启用` : "尚未获取"}
-                </small>
-                <ChevronRight size={13} />
-              </button>
-              <div>
-                <RefreshCw size={16} />
-                <span>持续运行</span>
-                <small>{status ? formatUptime(status.uptime) : "—"}</small>
+                  {snapshot ? enabledServices.length + " 项已启用" : "连接服务"}
+                  <ChevronRight size={14} />
+                </button>
+              </div>
+              <div className="panel tray-summary">
+                {serviceRows(snapshot).map((row) => {
+                  const { icon: Icon, name } = categories[row.page];
+                  return (
+                    <button
+                      className="service-link"
+                      key={row.page}
+                      onClick={() => openPage(row.page)}
+                      title={
+                        "hint" in row && row.hint ? conceal(row.hint) : name
+                      }
+                    >
+                      <Icon size={16} />
+                      {name}
+                      <span className="clip">{row.value}</span>
+                      <ChevronRight size={14} />
+                    </button>
+                  );
+                })}
               </div>
             </section>
-            <p className="tray-note">关闭主窗口后，网络服务仍在后台运行。</p>
-          </>
+          </div>
         ) : tab === "services" ? (
           <>
             <div className="tray-filter-row">
@@ -479,21 +536,32 @@ export default function TrayStatus() {
                     aria-pressed={filter === id}
                     onClick={() => setView({ ...view, filter: id })}
                   >
-                    {label} {snapshot ? serviceCounts[id] : ""}
+                    {label}
+                    {snapshot && (
+                      <small
+                        className={
+                          id === "issue" && issues.length ? "tone-error" : ""
+                        }
+                      >
+                        {serviceCounts[id]}
+                      </small>
+                    )}
                   </button>
                 ))}
               </div>
-              <span>
-                点击管理 <ArrowUpRight size={12} />
-              </span>
             </div>
-            <section ref={serviceList} className="panel">
+            <section
+              ref={serviceList}
+              className="panel tray-service-list"
+              aria-label="服务列表"
+            >
               {displayedServices.length ? (
                 displayedServices.map((service) => (
                   <ServiceRow
                     key={service.id}
                     service={service}
                     onOpen={openPage}
+                    conceal={conceal}
                   />
                 ))
               ) : (
@@ -508,40 +576,78 @@ export default function TrayStatus() {
             </section>
           </>
         ) : (
-          <section className="panel">
-            <header className="tray-section-header">
-              <h2>最近日志</h2>
+          <>
+            <div className="titleLine tray-log-heading">
+              <ScrollText size={16} />
+              <h2>运行日志</h2>
               <button className="text-button" onClick={() => openPage("logs")}>
-                查看全部 <ArrowUpRight size={13} />
+                全部日志
+                <ChevronRight size={14} />
               </button>
-            </header>
-            {snapshot?.logs.length ? (
-              snapshot.logs.map((entry) => (
-                <div className="tray-log" key={entry.id}>
-                  <ScrollText
-                    size={15}
-                    className={`level-${entry.level.toLowerCase()}`}
-                  />
-                  <div>
-                    <div className="event-heading">
-                      <strong>{entry.module}</strong>
-                      <time>{formatSyncTime(entry.time)}</time>
+            </div>
+            <section
+              className="panel tray-log-list"
+              aria-label="最近日志"
+              tabIndex={0}
+            >
+              {snapshot?.logs.length ? (
+                snapshot.logs.map((entry) => (
+                  <div className="tray-log" key={entry.id}>
+                    <i
+                      className={"event-dot " + entry.level.toLowerCase()}
+                      title={logLevel(entry.level)}
+                    />
+                    <div>
+                      <div className="event-heading">
+                        <strong>{logModule(entry.module)}</strong>
+                        <time title={formatSyncTime(entry.time)}>
+                          {relativeTime(entry.time)}
+                        </time>
+                      </div>
+                      <p>{conceal(entry.message)}</p>
                     </div>
-                    <p>{entry.message}</p>
                   </div>
+                ))
+              ) : (
+                <div className="empty-state">
+                  {snapshot ? "暂无运行日志" : "等待日志数据"}
                 </div>
-              ))
-            ) : (
-              <div className="empty-state">
-                {snapshot ? "暂无运行日志" : "等待日志数据"}
-              </div>
-            )}
-          </section>
+              )}
+            </section>
+          </>
         )}
       </main>
       <footer className="tray-footer">
-        <span>{status ? `v${status.version}` : "HomeNet"}</span>
-        <button onClick={() => openPage()}>打开 HomeNet</button>
+        <span
+          className="tray-connection"
+          title={
+            status && !error
+              ? "本机服务已连接 · v" + status.version
+              : "本机服务未连接"
+          }
+        >
+          <i
+            className={"status-dot" + (!snapshot || error ? " is-muted" : "")}
+          />
+          {status ? (
+            <>
+              <span>已运行 {formatUptime(status.uptime)}</span>
+              <span className="tray-version">v{status.version}</span>
+            </>
+          ) : error ? (
+            "本机服务未连接"
+          ) : (
+            "等待连接"
+          )}
+        </span>
+        <button
+          className="tray-open"
+          aria-label="打开主窗口"
+          onClick={() => openPage()}
+        >
+          打开 HomeNet
+          <ArrowUpRight size={14} />
+        </button>
         <button title="退出应用并停止所有网络服务" onClick={quit}>
           退出
         </button>

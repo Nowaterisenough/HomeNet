@@ -46,6 +46,7 @@ import {
 } from "./lib/tauri";
 import type { AppPage, RuntimeStatus, PageTarget } from "./types";
 
+import { useAddressPrivacy } from "./hooks/useAddressPrivacy";
 import { useTheme } from "./hooks/useTheme";
 import { useWindowChrome } from "./hooks/useWindowChrome";
 import { useDeviceInventory } from "./hooks/useDeviceInventory";
@@ -88,24 +89,10 @@ export default function App() {
   const [editor, setEditor] = useState<EditorRequest>();
   const [searchOpen, setSearchOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
-  const [concealed, setConcealed] = useState(() => {
-    try {
-      return localStorage.getItem("homenet:conceal") === "1";
-    } catch {
-      return false;
-    }
-  });
+  const { concealed, toggleAddresses } = useAddressPrivacy();
   const dark =
     theme === "dark" ||
     (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
-  function toggleAddresses() {
-    setConcealed(!concealed);
-    try {
-      localStorage.setItem("homenet:conceal", concealed ? "0" : "1");
-    } catch {
-      /* Private webviews can disable storage. */
-    }
-  }
   useEffect(() => {
     function searchShortcut(e: KeyboardEvent) {
       if (
