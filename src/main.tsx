@@ -7,6 +7,9 @@ import "./styles/panels.css";
 import "./styles/updates.css";
 import "./styles/overview.css";
 import "./styles/tray.css";
+import "./styles/desktop.css";
+import "./styles/accounts.css";
+import "./styles/services.css";
 
 const isTray =
   new URLSearchParams(window.location.search).get("view") === "tray";

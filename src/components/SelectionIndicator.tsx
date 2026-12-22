@@ -1,6 +1,12 @@
 import { useLayoutEffect, useRef } from "react";
 
-export default function SelectionIndicator({ selectedIndex }: { selectedIndex: number }) {
+export default function SelectionIndicator({
+  selectedIndex,
+  vertical = false,
+}: {
+  selectedIndex: number;
+  vertical?: boolean;
+}) {
   const ref = useRef<HTMLSpanElement>(null);
   const movement = useRef<Animation | null>(null);
 
@@ -8,26 +14,36 @@ export default function SelectionIndicator({ selectedIndex }: { selectedIndex: n
     const indicator = ref.current;
     const group = indicator?.parentElement;
     if (!indicator || !group) return;
-    const options = group.querySelectorAll<HTMLElement>(":scope > button, :scope > label");
+    const options = group.querySelectorAll<HTMLElement>(
+      ":scope > button, :scope > label",
+    );
     const selected = options[selectedIndex];
     if (!selected) return;
 
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     const place = (animate: boolean) => {
       // Layout offsets stay fixed while the pressed button scales down.
-      const transform = `translateX(${selected.offsetLeft}px)`;
-      const width = `${selected.offsetWidth}px`;
+      const transform = vertical
+        ? `translateY(${selected.offsetTop}px)`
+        : `translateX(${selected.offsetLeft}px)`;
+      const dimension = vertical ? "height" : "width";
+      const size = `${vertical ? selected.offsetHeight : selected.offsetWidth}px`;
       const style = indicator.style;
-      if (style.transform === transform && style.width === width) return;
+      if (style.transform === transform && style[dimension] === size) return;
 
-      // A second click starts from the currently painted position and width.
+      // A second click starts from the currently painted position and size.
       const current = getComputedStyle(indicator);
-      const from = { transform: current.transform, width: current.width };
-      const glide = animate && style.width !== "" && !reducedMotion.matches;
+      const from = {
+        transform: current.transform,
+        [dimension]: current[dimension],
+      };
+      const glide =
+        animate && style[dimension] !== "" && !reducedMotion.matches;
       movement.current?.cancel();
-      Object.assign(style, { transform, width });
+      const to = { transform, [dimension]: size };
+      Object.assign(style, to);
       if (glide) {
-        movement.current = indicator.animate([from, { transform, width }], {
+        movement.current = indicator.animate([from, to], {
           duration: 280,
           easing: "cubic-bezier(.2, .8, .2, 1)",
         });
@@ -39,7 +55,7 @@ export default function SelectionIndicator({ selectedIndex }: { selectedIndex: n
     observer.observe(group);
     options.forEach((option) => observer.observe(option));
     return () => observer.disconnect();
-  }, [selectedIndex]);
+  }, [selectedIndex, vertical]);
 
   return (
     <span

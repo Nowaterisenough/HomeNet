@@ -4,8 +4,7 @@ import { normalizeDeviceMac } from "./devices.ts";
 export const defaultDeviceDdnsConfig: DeviceDdnsConfig = {
   enabled: false,
   provider: "aliyun",
-  access_key_id: "",
-  access_key_secret: "",
+  cloud_account_id: "",
   domain: "",
   sub_domain: "",
   record_type: "AAAA",
@@ -46,8 +45,6 @@ export function newDdnsDraft(
     ...defaultDeviceDdnsConfig,
     enabled: true,
     provider: template?.provider || "aliyun",
-    access_key_id: template?.access_key_id || "",
-    access_key_secret: template?.access_key_secret || "",
     domain: template?.domain || "",
     record_type: template?.record_type || "AAAA",
     ttl: template?.ttl || 600,
@@ -69,7 +66,10 @@ export function prepareNewDdnsBinding(
     mac === "00:00:00:00:00:00" ||
     parseInt(mac.slice(0, 2), 16) & 1
   ) {
-    return { error: "请填写真实设备 MAC 地址，不能使用系统占位值、全零、广播或组播地址" };
+    return {
+      error:
+        "请填写真实设备 MAC 地址，不能使用系统占位值、全零、广播或组播地址",
+    };
   }
   const config: DeviceDdnsConfig = {
     ...draft,
@@ -80,8 +80,7 @@ export function prepareNewDdnsBinding(
       device?.hostname ||
       device?.display_name ||
       mac,
-    access_key_id: draft.access_key_id.trim(),
-    access_key_secret: draft.access_key_secret.trim(),
+    cloud_account_id: draft.cloud_account_id.trim(),
     domain: draft.domain.trim().replace(/\.+$/, "").toLowerCase(),
     sub_domain: draft.sub_domain.trim().replace(/\.+$/, "").toLowerCase(),
     record_type: draft.record_type.toUpperCase(),
@@ -93,8 +92,7 @@ export function prepareNewDdnsBinding(
     last_online: false,
   };
   if (config.sub_domain === "@") config.sub_domain = "";
-  if (!config.access_key_id || !config.access_key_secret)
-    return { error: "请填写完整的 AccessKey ID 和 Secret" };
+  if (!config.cloud_account_id) return { error: "请选择阿里云账号" };
   if (!config.domain) return { error: "请填写主域名" };
   if (/[\s/:\\?#,]/.test(config.domain + config.sub_domain))
     return { error: "域名中不能包含协议、路径、空格或逗号" };

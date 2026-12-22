@@ -696,6 +696,7 @@ fn valid_binding_mac(value: &str) -> bool {
 pub(crate) fn to_device_ddns_aliyun_config(config: &DeviceDdnsConfig) -> DdnsConfig {
     DdnsConfig {
         enabled: config.enabled,
+        cloud_account_id: config.cloud_account_id.clone(),
         provider: config.provider.clone(),
         access_key_id: config.access_key_id.clone(),
         access_key_secret: config.access_key_secret.clone(),
@@ -1480,7 +1481,10 @@ pub async fn save_ddns_config(
 ) -> Result<(), String> {
     let domain = ddns_domain(&config);
     update_config(&state.config, |cfg| {
-        cfg.ddns = config;
+        let mut next = config;
+        crate::cloud::resolve_ddns(cfg, &mut next)?;
+        cfg.ddns = next;
+        crate::cloud::restore_accounts(cfg);
         Ok(())
     })?;
     state.ddns_config_changed.send_replace(());
@@ -1494,7 +1498,10 @@ pub async fn test_ddns_connection(
     config: Option<DdnsConfig>,
 ) -> Result<String, String> {
     let ddns_config = match config {
-        Some(config) => config,
+        Some(mut config) => {
+            crate::cloud::resolve_ddns(&*read_config(&state.config)?, &mut config)?;
+            config
+        }
         None => read_config(&state.config)?.ddns.clone(),
     };
     validate_ddns_config(&ddns_config)?;
@@ -1509,7 +1516,10 @@ pub async fn trigger_ddns_update(
     config: Option<DdnsConfig>,
 ) -> Result<String, String> {
     let ddns_config = match config {
-        Some(config) => config,
+        Some(mut config) => {
+            crate::cloud::resolve_ddns(&*read_config(&state.config)?, &mut config)?;
+            config
+        }
         None => read_config(&state.config)?.ddns.clone(),
     };
     if !ddns_config.enabled {
@@ -1626,7 +1636,13 @@ pub async fn create_device_ddns_config(
     state: State<'_, AppState>,
     config: DeviceDdnsConfig,
 ) -> Result<DeviceDdnsConfig, String> {
-    let binding = update_config(&state.config, |cfg| create_device_binding(cfg, config))?;
+    let binding = update_config(&state.config, |cfg| {
+        let mut binding = config;
+        crate::cloud::resolve_device(cfg, &mut binding)?;
+        let saved = create_device_binding(cfg, binding)?;
+        crate::cloud::restore_accounts(cfg);
+        Ok(saved)
+    })?;
     state.ddns_config_changed.send_replace(());
     crate::config::add_service_log(
         crate::status_snapshot::binding_id(&binding),
@@ -1647,7 +1663,11 @@ pub async fn save_device_ddns_config(
     let device_name = config.device_name.trim().to_string();
     let service_id = crate::status_snapshot::binding_id(&config);
     update_config(&state.config, |cfg| {
-        save_device_binding(cfg, config, original_record_key.as_ref())
+        let mut binding = config;
+        crate::cloud::resolve_device(cfg, &mut binding)?;
+        save_device_binding(cfg, binding, original_record_key.as_ref())?;
+        crate::cloud::restore_accounts(cfg);
+        Ok(())
     })?;
     state.ddns_config_changed.send_replace(());
     crate::config::add_service_log(
@@ -1718,7 +1738,10 @@ pub async fn trigger_device_ddns_update(
     let (device_config, hint_configs) = {
         let cfg = read_config(&state.config)?;
         let device_config = match config {
-            Some(config) => config,
+            Some(mut config) => {
+                crate::cloud::resolve_device(&cfg, &mut config)?;
+                config
+            }
             None => active_device_ddns_configs(&cfg)
                 .into_iter()
                 .find(|config| config.enabled)
@@ -1956,6 +1979,19 @@ pub async fn clear_logs() -> Result<(), String> {
 pub async fn restart_app(app: AppHandle) {
     add_log("info", "系统", "用户从偏好设置重启应用");
     app.restart();
+}
+
+#[tauri::command]
+pub fn get_start_minimized(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(read_config(&state.config)?.start_minimized)
+}
+
+#[tauri::command]
+pub fn set_start_minimized(state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
+    update_config(&state.config, |cfg| {
+        cfg.start_minimized = enabled;
+        Ok(())
+    })
 }
 
 #[tauri::command]

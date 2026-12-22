@@ -8,12 +8,23 @@ import LogPanel from "./components/LogPanel";
 import ReverseProxyPanel from "./components/ReverseProxyPanel";
 import RuntimeSettingsPanel from "./components/RuntimeSettingsPanel";
 import NetworkOverview from "./components/NetworkOverview";
+import CloudAccountsPanel from "./components/CloudAccountsPanel";
 import SelectionIndicator from "./components/SelectionIndicator";
+import {
+  ServiceActions,
+  useServiceActions,
+  type EditorRequest,
+} from "./components/ServiceActions";
+import QuickSearch from "./components/QuickSearch";
 import {
   ArrowLeftRight,
   ArrowUp,
   FolderOpen,
   LayoutDashboard,
+  PanelLeft,
+  Search,
+  Sun,
+  Moon,
   Minus,
   MonitorSmartphone,
   ScrollText,
@@ -33,8 +44,8 @@ import {
   startCurrentWindowDrag,
   toggleMaximizeCurrentWindow,
 } from "./lib/tauri";
-import type { AppPage, RuntimeStatus, ServiceSummary } from "./types";
-import { formatUptime } from "./utils/presentation";
+import type { AppPage, RuntimeStatus, PageTarget } from "./types";
+
 import { useTheme } from "./hooks/useTheme";
 import { useWindowChrome } from "./hooks/useWindowChrome";
 import { useDeviceInventory } from "./hooks/useDeviceInventory";
@@ -62,7 +73,7 @@ const navigation = [
   { id: "forward", title: "端口转发", icon: ArrowLeftRight },
   { id: "proxy", title: "反向代理", icon: Workflow },
   { id: "webdav", title: "文件服务", icon: FolderOpen },
-  { id: "logs", title: "日志", icon: ScrollText },
+  { id: "logs", title: "运行日志", icon: ScrollText },
 ] as const;
 
 export default function App() {
@@ -72,14 +83,62 @@ export default function App() {
   const [page, setPage] = useState<AppPage>("overview");
   const [theme, setTheme] = useTheme();
   const nativeMacChrome = useWindowChrome(theme);
-  const [target, setTarget] = useState<ServiceSummary>();
-  function navigate(next: AppPage, service?: ServiceSummary) {
+  const [target, setTarget] = useState<PageTarget>();
+  const [visit, setVisit] = useState(0);
+  const [editor, setEditor] = useState<EditorRequest>();
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const [concealed, setConcealed] = useState(() => {
+    try {
+      return localStorage.getItem("homenet:conceal") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const dark =
+    theme === "dark" ||
+    (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+  function toggleAddresses() {
+    setConcealed(!concealed);
+    try {
+      localStorage.setItem("homenet:conceal", concealed ? "0" : "1");
+    } catch {
+      /* Private webviews can disable storage. */
+    }
+  }
+  useEffect(() => {
+    function searchShortcut(e: KeyboardEvent) {
+      if (
+        e.key.toLowerCase() === "k" &&
+        (e.metaKey || e.ctrlKey) &&
+        !document.querySelector('[role="dialog"],dialog[open]')
+      ) {
+        e.preventDefault();
+        setSearchOpen(true);
+      }
+    }
+    window.addEventListener("keydown", searchShortcut);
+    return () => window.removeEventListener("keydown", searchShortcut);
+  }, []);
+  function navigate(next: AppPage, service?: PageTarget) {
+    setSearchOpen(false);
+    if (
+      (service?.create || service?.edit) &&
+      ["devices", "proxy", "forward"].includes(next)
+    ) {
+      setEditor({ page: next, target: service });
+      return;
+    }
+    setEditor(undefined);
+    if (service) setVisit((n) => n + 1);
     setTarget(service);
     setPage(next);
   }
   const [runtimeAvailable, setRuntimeAvailable] = useState(false);
-  const [lastRefresh, setLastRefresh] = useState("");
-  const inventory = useDeviceInventory(page === "overview" || page === "devices");
+  const [lastRefresh, setLastRefresh] = useState(0);
+  const inventory = useDeviceInventory(
+    page === "overview" || page === "devices" || editor?.page === "devices",
+  );
   const deviceSummary = {
     online: inventory.devices.filter((device) => device.online).length,
     total: inventory.devices.length,
@@ -92,10 +151,12 @@ export default function App() {
 
   async function loadRuntimeStatus(allowCached = false) {
     try {
-      const data = await invokeCommand<RuntimeStatus>("get_runtime_status", { allowCached });
+      const data = await invokeCommand<RuntimeStatus>("get_runtime_status", {
+        allowCached,
+      });
       setStatusData({ ...emptyStatus, ...data });
       setRuntimeAvailable(true);
-      setLastRefresh(new Date().toLocaleTimeString("zh-CN", { hour12: false }));
+      setLastRefresh(Date.now());
     } catch {
       setRuntimeAvailable(false);
     }
@@ -105,9 +166,12 @@ export default function App() {
     const appWindow = currentTauriWindow();
     if (!appWindow) return;
     // Release history stays readable before the first network status poll.
-    void getVersion().then((version) => {
-      if (version) setStatusData((data) => data.version ? data : { ...data, version });
-    }).catch(() => {});
+    void getVersion()
+      .then((version) => {
+        if (version)
+          setStatusData((data) => (data.version ? data : { ...data, version }));
+      })
+      .catch(() => {});
     let disposed = false;
     let unlisten: (() => void) | undefined;
     async function navigateFromTray() {
@@ -187,7 +251,10 @@ export default function App() {
 
   const isMac = /Mac/.test(navigator.platform);
   const windowControls = (
-    <div className={`window-controls${isMac ? " window-controls-macos" : ""}`}>
+    <div
+      onMouseDown={startWindowDrag}
+      className={`window-controls${isMac ? " window-controls-macos" : ""}`}
+    >
       <button
         className="window-control control-minimize"
         type="button"
@@ -218,6 +285,9 @@ export default function App() {
   const pageContent =
     page === "overview" ? (
       <NetworkOverview
+        lastRefresh={lastRefresh}
+        concealed={concealed}
+        onToggleAddresses={toggleAddresses}
         status={statusData}
         available={runtimeAvailable}
         devices={deviceSummary}
@@ -227,17 +297,25 @@ export default function App() {
         }}
       />
     ) : page === "devices" ? (
-      <DeviceDdnsPanel inventory={inventory} initialRecord={target?.record_key} />
+      <DeviceDdnsPanel
+        inventory={inventory}
+        initialRecord={target?.record_key}
+      />
     ) : page === "forward" ? (
-      <ForwardRulesPanel initialRuleId={target?.id.replace(/^forward:/, "")} />
+      <ForwardRulesPanel initialRuleId={target?.id?.replace(/^forward:/, "")} />
     ) : page === "proxy" ? (
-      <ReverseProxyPanel initialRuleId={target?.id.replace(/^proxy:/, "")} />
+      <ReverseProxyPanel initialRuleId={target?.id?.replace(/^proxy:/, "")} />
     ) : page === "webdav" ? (
       <WebDavPanel onOpenProxy={() => navigate("proxy")} />
     ) : page === "logs" ? (
-      <LogPanel />
+      <LogPanel initialModule={target?.module} />
+    ) : page === "cloud" ? (
+      <CloudAccountsPanel navigate={navigate} initialId={target?.accountId} />
     ) : (
       <RuntimeSettingsPanel
+        onCloudAccounts={() => navigate("cloud")}
+        concealed={concealed}
+        toggleAddresses={toggleAddresses}
         uptime={statusData.uptime}
         version={statusData.version || "--"}
         autoStartEnabled={autoStartEnabled}
@@ -250,89 +328,209 @@ export default function App() {
     );
 
   return (
-    <div
-      className="window-frame"
-      data-native-chrome={nativeMacChrome ? "macos" : undefined}
-    >
-      <header className="titlebar" onMouseDown={startWindowDrag}>
-        {isMac && !nativeMacChrome ? windowControls : null}
-        <div className="app-brand">
-          <Waypoints size={21} aria-hidden="true" />
-          <strong>HomeNet</strong>
-        </div>
-        <nav className="app-navigation" aria-label="主导航">
-          <SelectionIndicator selectedIndex={navigation.findIndex((item) => item.id === page)} />
-          {navigation.map((item) => (
+    <ServiceActions navigate={navigate}>
+      <div
+        className={
+          "window-frame" +
+          (collapsed ? " folded" : "") +
+          (isMac ? "" : " custom-controls")
+        }
+        data-native-chrome={nativeMacChrome ? "macos" : undefined}
+      >
+        <aside className="sidebar">
+          <header className="titlebar" onMouseDown={startWindowDrag}>
+            {isMac && !nativeMacChrome ? windowControls : null}
             <button
-              key={item.id}
+              className="chrome-action fold-trigger"
               type="button"
-              aria-label={item.title}
-              title={item.title}
-              aria-current={page === item.id ? "page" : undefined}
-              onClick={() => navigate(item.id)}
+              onClick={() => setCollapsed(!collapsed)}
+              aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
+              title={collapsed ? "展开侧栏" : "收起侧栏"}
             >
-              <item.icon size={16} />
-              <span>{item.title}</span>
+              <PanelLeft size={17} />
             </button>
-          ))}
-        </nav>
-        <div className="titlebar-actions">
-          {updates.available && updates.prefs.badge && (
-            <button
-              type="button"
-              className="chrome-update"
-              title={updates.message}
-              disabled={updates.busy && updates.activity !== "staging"}
-              onClick={() => updates.activity === "staging" ? navigate("settings") : updates.action()}
-            >
-              <ArrowUp size={13} aria-hidden="true" />
-              {updates.activity === "staging" ? "下载中" : updates.available.staged ? "更新就绪" : "更新"}
-            </button>
-          )}
+          </header>
+          <div className="app-brand" onMouseDown={startWindowDrag}>
+            <Waypoints size={21} aria-hidden="true" />
+            <strong>HomeNet</strong>
+          </div>
           <button
-            className="chrome-action"
-            aria-label="偏好设置"
-            title="偏好设置"
-            aria-current={page === "settings" ? "page" : undefined}
-            onClick={() => navigate("settings")}
+            className="search-trigger"
+            type="button"
+            aria-label="搜索"
+            title="搜索设备、规则或账号"
+            onClick={() => setSearchOpen(true)}
           >
-            <SlidersHorizontal size={17} />
+            <Search size={15} />
+            <span>搜索</span>
+            <kbd>{isMac ? "⌘ K" : "Ctrl K"}</kbd>
           </button>
+          <nav className="app-navigation" aria-label="主导航">
+            <SelectionIndicator
+              vertical
+              selectedIndex={navigation.findIndex((n) => n.id === page)}
+            />
+            {navigation.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                aria-label={item.title}
+                title={item.title}
+                aria-current={page === item.id ? "page" : undefined}
+                onClick={() => navigate(item.id)}
+              >
+                <item.icon size={18} />
+                <span>{item.title}</span>
+              </button>
+            ))}
+          </nav>
+          <div className="side-bottom">
+            {runtimeError && (
+              <p className="runtime-error" role="alert" title={runtimeError}>
+                {runtimeError}
+              </p>
+            )}
+            {!runtimeAvailable && (
+              <p className="runtime-offline">本机服务未连接</p>
+            )}
+            {updates.available && updates.prefs.badge && (
+              <button
+                type="button"
+                className="chrome-update"
+                title={updates.message}
+                disabled={updates.busy && updates.activity !== "staging"}
+                onClick={() =>
+                  updates.activity === "staging"
+                    ? navigate("settings")
+                    : updates.action()
+                }
+              >
+                <ArrowUp size={13} aria-hidden="true" />
+                {updates.activity === "staging"
+                  ? "下载中"
+                  : updates.available.staged
+                    ? "更新就绪"
+                    : "更新"}
+              </button>
+            )}
+            <div className="titlebar-actions">
+              <button
+                className="settings-link"
+                aria-label="偏好设置"
+                title="偏好设置"
+                aria-current={
+                  page === "settings" || page === "cloud" ? "page" : undefined
+                }
+                onClick={() => navigate("settings")}
+              >
+                <SlidersHorizontal size={17} />
+                <span>偏好设置</span>
+              </button>
+              <button
+                className="chrome-action"
+                type="button"
+                onClick={() => setTheme(dark ? "light" : "dark")}
+                aria-label={dark ? "切换至浅色" : "切换至深色"}
+                title={dark ? "切换至浅色" : "切换至深色"}
+              >
+                {dark ? <Sun size={17} /> : <Moon size={17} />}
+              </button>
+            </div>
+          </div>
+        </aside>
+        <div className="workspace">
+          {!isMac ? windowControls : null}
+          <main
+            className="main-content"
+            key={page + visit}
+            onMouseDown={(e) => {
+              if (
+                (e.target as HTMLElement).closest(
+                  ".page-heading,.runtime-panel > header",
+                )
+              )
+                void startWindowDrag(e);
+            }}
+          >
+            {pageContent}
+          </main>
         </div>
-        {!isMac ? windowControls : null}
-      </header>
-      <main className="main-content" key={page}>
-        {pageContent}
-      </main>
-      <footer className="app-footer">
-        <span>
-          <span
-            className={`status-dot ${runtimeAvailable ? "" : "is-muted"}`}
+        {editor && (
+          <OverlayEditor
+            request={editor}
+            inventory={inventory}
+            close={() => setEditor(undefined)}
           />
-          {runtimeAvailable ? "本机服务已连接" : "本机服务未连接"}
-          {lastRefresh ? ` · 最近刷新 ${lastRefresh}` : ""}
-        </span>
-        <span role="status" title={runtimeError} className="runtime-error">
-          {runtimeError}
-        </span>
-        <span>
-          {runtimeAvailable
-            ? `已运行 ${formatUptime(statusData.uptime)} · v${statusData.version}`
-            : "所有配置保存在本机"}
-        </span>
-      </footer>
-      {updates.dialog && (
-        <UpdateConfirmDialog
-          mode={updates.dialog.mode}
-          update={updates.dialog.update}
-          status={statusData}
-          after={updates.after}
-          showNotes={updates.prefs.when === "before" || updates.dialog.mode !== "install"}
-          onQuietToday={updates.quietToday}
-          onCancel={updates.close}
-          onConfirm={updates.confirm}
-        />
-      )}
-    </div>
+        )}
+        {searchOpen && (
+          <QuickSearch
+            page={page}
+            inventory={inventory}
+            pages={[...navigation, { id: "settings", title: "偏好设置" }]}
+            navigate={navigate}
+            onClose={() => setSearchOpen(false)}
+          />
+        )}
+        {updates.dialog && (
+          <UpdateConfirmDialog
+            mode={updates.dialog.mode}
+            update={updates.dialog.update}
+            status={statusData}
+            after={updates.after}
+            showNotes={
+              updates.prefs.when === "before" ||
+              updates.dialog.mode !== "install"
+            }
+            onQuietToday={updates.quietToday}
+            onCancel={updates.close}
+            onConfirm={updates.confirm}
+          />
+        )}
+      </div>
+    </ServiceActions>
+  );
+}
+
+function OverlayEditor({
+  request,
+  inventory,
+  close,
+}: {
+  request: EditorRequest;
+  inventory: ReturnType<typeof useDeviceInventory>;
+  close: () => void;
+}) {
+  const { notify } = useServiceActions();
+  const { page, target } = request;
+  function onDismiss(message?: string) {
+    close();
+    if (message) {
+      notify(message);
+      window.dispatchEvent(new Event("homenet:rules-changed"));
+    }
+  }
+  const props = { create: target.create, edit: target.edit, onDismiss };
+  if (page === "devices")
+    return (
+      <DeviceDdnsPanel
+        {...props}
+        initialRecord={target.record_key}
+        accountId={target.accountId}
+        inventory={inventory}
+      />
+    );
+  if (page === "proxy")
+    return (
+      <ReverseProxyPanel
+        {...props}
+        initialRuleId={target.id?.replace(/^proxy:/, "")}
+        accountId={target.accountId}
+      />
+    );
+  return (
+    <ForwardRulesPanel
+      {...props}
+      initialRuleId={target.id?.replace(/^forward:/, "")}
+    />
   );
 }

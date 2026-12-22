@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  CircleAlert,
+  ShieldAlert,
   Pause,
   Pencil,
   Play,
@@ -16,6 +18,8 @@ import {
   type RuleFilter,
 } from "../utils/serviceHealth";
 import type { RuleAction } from "../utils/ruleActions";
+import { useServiceActions } from "./ServiceActions";
+import { expiryText } from "../utils/serviceHealth";
 import PageHeading from "./PageHeading";
 import ConfirmAction from "./ConfirmAction";
 import SelectionIndicator from "./SelectionIndicator";
@@ -35,7 +39,7 @@ interface Props<T extends Rule> {
 }
 
 const filters = [
-  ["all", "全部规则"],
+  ["all", "全部"],
   ["enabled", "已启用"],
   ["disabled", "已停用"],
   ["issue", "异常"],
@@ -64,7 +68,7 @@ function Certificate({ rule }: { rule: Extract<Rule, { domain: string }> }) {
           className={`expiry tone-${hint.tone}`}
           title={`预计到期时间 ${rule.certificate_expires_at}`}
         >
-          {hint.label}
+          {expiryText(hint.label)}
         </small>
       )}
     </>
@@ -83,6 +87,7 @@ export default function RuleList<T extends Rule>({
   message,
   messageType,
 }: Props<T>) {
+  const actions = useServiceActions();
   const [filter, setFilter] = useState<RuleFilter>("all");
   const results = useSwitchMotion<HTMLTableSectionElement>(filter);
   const [query, setQuery] = useState("");
@@ -143,21 +148,23 @@ export default function RuleList<T extends Rule>({
         actions={
           <>
             <button
-              className="btn btn-secondary"
+              className="chrome-action"
+              aria-label="刷新规则"
+              title="刷新规则"
               disabled={disabled}
               onClick={() => {
                 setSelected(null);
                 onRefresh();
               }}
             >
-              <RefreshCw size={14} className={loading ? "spinning" : ""} /> 刷新
+              <RefreshCw size={14} className={loading ? "spinning" : ""} />
             </button>
             <button
               className="btn btn-primary"
               disabled={disabled || selecting}
               onClick={() => onEdit()}
             >
-              <Plus size={15} /> {proxy ? "新增代理" : "新增规则"}
+              <Plus size={15} /> 新建规则
             </button>
           </>
         }
@@ -206,6 +213,7 @@ export default function RuleList<T extends Rule>({
               {filters.map(([id, label]) => (
                 <button
                   key={id}
+                  title={label + " · " + counts[id] + " 条"}
                   aria-pressed={filter === id}
                   disabled={disabled}
                   onClick={() => changeView(id, query)}
@@ -282,14 +290,13 @@ export default function RuleList<T extends Rule>({
                     />
                   </th>
                 )}
-                <th>{proxy ? "域名 / 服务" : "规则 / 服务"}</th>
-                <th>连接路径</th>
-                <th>{proxy ? "TLS / 证书" : "协议"}</th>
-                <th>状态</th>
+                <th>名称</th>
+                <th>{proxy ? "域名" : "监听端口"}</th>
+                <th>目标地址</th>
+                <th>运行状态</th>
                 {!selecting && (
                   <>
                     <th>启用</th>
-                    <th>操作</th>
                   </>
                 )}
               </tr>
@@ -297,7 +304,7 @@ export default function RuleList<T extends Rule>({
             <tbody ref={results}>
               {!visible.length && (
                 <tr>
-                  <td className="empty-cell" colSpan={selecting ? 5 : 6}>
+                  <td className="empty-cell" colSpan={5}>
                     {loading
                       ? "正在读取规则"
                       : !rules.length
@@ -307,16 +314,45 @@ export default function RuleList<T extends Rule>({
                 </tr>
               )}
               {visible.map((rule) => {
-                const name = nameOf(rule);
+                const name = rule.remark || nameOf(rule);
                 const issue = issues.get(rule.id);
                 const status = !rule.enabled
                   ? "已停用"
                   : issue?.label || rule.status || "等待启动";
                 const focused = rule.id === focusId;
-                const protocol = "domain" in rule ? rule.protocol : "";
+                const isProxy = "domain" in rule;
+                const resolve = () => {
+                  if (!issue || selecting || disabled) return;
+                  const auto = isProxy && rule.tls === "auto";
+                  actions.open({
+                    id: (isProxy ? "proxy:" : "forward:") + rule.id,
+                    page: isProxy ? "proxy" : "forward",
+                    enabled: rule.enabled,
+                    status: rule.status,
+                    name: isProxy ? rule.domain : name,
+                    detail: name,
+                    protocol: rule.protocol,
+                    listen_port: rule.listen_port,
+                    certificate_expires_at: auto
+                      ? rule.certificate_expires_at
+                      : undefined,
+                    renewal_failed: auto
+                      ? !!rule.certificate_last_error
+                      : undefined,
+                  });
+                };
                 return (
                   <tr
                     key={rule.id}
+                    onClick={(e) => {
+                      if (
+                        disabled ||
+                        (e.target as HTMLElement).closest("button,input,label")
+                      )
+                        return;
+                      if (selecting) toggle(rule.id);
+                      else onEdit(rule);
+                    }}
                     ref={focused ? target : undefined}
                     className={
                       selected?.has(rule.id)
@@ -342,39 +378,111 @@ export default function RuleList<T extends Rule>({
                     )}
                     <td className="rule-name">
                       <strong title={name}>{name}</strong>
-                      {proxy && (
-                        <small>
-                          {[protocol, rule.remark].filter(Boolean).join(" · ")}
-                        </small>
+                      {!selecting && (
+                        <div className="row-actions">
+                          <button
+                            className="icon-action"
+                            title="编辑"
+                            aria-label={`编辑 ${name}`}
+                            disabled={disabled}
+                            onClick={() => onEdit(rule)}
+                          >
+                            <Pencil size={15} />
+                          </button>
+                          <button
+                            className="icon-action danger-text"
+                            title="删除"
+                            aria-label={`删除 ${name}`}
+                            disabled={disabled}
+                            onClick={() => setRemoval([rule])}
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
                       )}
                     </td>
-                    <td className="route-cell">
-                      <span className="mono">
-                        {formatEndpoint(rule.listen_addr, rule.listen_port)}
-                      </span>
-                      <span className="route-arrow">→</span>
-                      <span className="mono">
-                        {"domain" in rule
-                          ? formatEndpoint(rule.backend_ip, rule.backend_port)
-                          : formatEndpoint(rule.target_ip, rule.target_port)}
-                      </span>
-                    </td>
-                    <td>
-                      {"domain" in rule ? (
-                        <Certificate rule={rule} />
+                    <td className="access-cell">
+                      {isProxy ? (
+                        <>
+                          <span
+                            className="clip"
+                            title={
+                              rule.domain +
+                              " · " +
+                              rule.protocol +
+                              " · " +
+                              formatEndpoint(rule.listen_addr, rule.listen_port)
+                            }
+                          >
+                            {rule.domain}
+                          </span>
+                          {(rule.listen_addr !== "::" ||
+                            rule.listen_port !==
+                              (rule.protocol === "HTTPS" ? 443 : 80)) && (
+                            <small>
+                              {rule.protocol} ·{" "}
+                              {formatEndpoint(
+                                rule.listen_addr,
+                                rule.listen_port,
+                              )}
+                            </small>
+                          )}
+                        </>
                       ) : (
-                        <span className="badge badge-neutral">
-                          {rule.protocol}
+                        <span
+                          title={formatEndpoint(
+                            rule.listen_addr,
+                            rule.listen_port,
+                          )}
+                        >
+                          {rule.protocol} {rule.listen_port}
+                          {rule.listen_addr !== "::" && (
+                            <small>{rule.listen_addr}</small>
+                          )}
                         </span>
                       )}
                     </td>
-                    <td>
-                      <span
-                        className={`state-label tone-${issue?.tone || statusTone(status)}`}
-                      >
-                        <span className="status-dot" />
-                        {status}
+                    <td className="target-cell">
+                      <span className="mono">
+                        {isProxy
+                          ? formatEndpoint(rule.backend_ip, rule.backend_port)
+                          : formatEndpoint(rule.target_ip, rule.target_port)}
                       </span>
+                      {isProxy && (
+                        <div className="tls-caption">
+                          <Certificate rule={rule} />
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      {issue && !selecting ? (
+                        <button
+                          type="button"
+                          className={
+                            "text-button state-label tone-" + issue.tone
+                          }
+                          disabled={disabled}
+                          onClick={resolve}
+                        >
+                          {isProxy ? (
+                            <ShieldAlert size={14} />
+                          ) : (
+                            <CircleAlert size={14} />
+                          )}
+                          {issue.label === "冲突"
+                            ? "端口冲突"
+                            : issue.label === "即将到期"
+                              ? "证书即将到期"
+                              : issue.label}
+                        </button>
+                      ) : (
+                        <span
+                          className={"state-label tone-" + statusTone(status)}
+                        >
+                          <span className="status-dot" />
+                          {status === "正常" ? "运行中" : status}
+                        </span>
+                      )}
                     </td>
                     {!selecting && (
                       <>
@@ -395,28 +503,6 @@ export default function RuleList<T extends Rule>({
                             <span className="toggle-slider" />
                           </label>
                         </td>
-                        <td>
-                          <div className="row-actions">
-                            <button
-                              className="icon-action"
-                              title="编辑"
-                              aria-label={`编辑 ${name}`}
-                              disabled={disabled}
-                              onClick={() => onEdit(rule)}
-                            >
-                              <Pencil size={15} />
-                            </button>
-                            <button
-                              className="icon-action danger-text"
-                              title="删除"
-                              aria-label={`删除 ${name}`}
-                              disabled={disabled}
-                              onClick={() => setRemoval([rule])}
-                            >
-                              <Trash2 size={15} />
-                            </button>
-                          </div>
-                        </td>
                       </>
                     )}
                   </tr>
@@ -425,7 +511,10 @@ export default function RuleList<T extends Rule>({
             </tbody>
           </table>
         </div>
-        <footer className="list-footer">
+        <footer
+          className="list-footer"
+          hidden={!selecting && !query && filter === "all"}
+        >
           <span>
             {normal} 条正常 · {faults} 条异常 · {stopped} 条停用
             {waiting > 0 && ` · ${waiting} 条等待启动`}

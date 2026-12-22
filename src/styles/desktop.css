@@ -1,0 +1,481 @@
+/* The tray has its own, denser palette. Dialogs live outside the main React root. */
+:root:has(.window-frame) {
+  --color-window-bg: light-dark(#f6f7fa, #17191e);
+  --color-card-bg: light-dark(#fff, #202329);
+  --color-sidebar: light-dark(#eceff5, #1e2026);
+  --font-mono: "SFMono-Regular", Menlo, "Cascadia Code", Consolas, monospace;
+  --color-primary: #477af6;
+  --color-primary-hover: #396ce8;
+  --color-primary-text: light-dark(#295fc9, #8cafff);
+  --color-on-primary: #fff;
+  --color-primary-soft: light-dark(#e1ebff, #2a3852);
+  --color-text-primary: light-dark(#1b202a, #f1f3f8);
+  --color-text-secondary: light-dark(#414b5b, #b8becb);
+  --color-text-muted: light-dark(#656e7d, #969da9);
+  --color-border: light-dark(#24396517, #e4ebff17);
+  --color-border-strong: light-dark(#24396533, #e7eeff30);
+  --color-soft: light-dark(#edf0f5, #2a2d34);
+  --color-input-bg: light-dark(#fff, #191c22);
+  --color-segment-active: light-dark(#fff, #3b3e46);
+  --color-success: light-dark(#137757, #51d0a1);
+  --color-error: light-dark(#be3942, #ff908b);
+  --color-warning: light-dark(#965711, #efb462);
+  --ease: cubic-bezier(0.23, 0.83, 0.24, 1);
+  --bounce: cubic-bezier(0.23, 0.86, 0.29, 1.17);
+  --pad: 20px;
+  --outer: 30px;
+  --nav: 192px;
+  --radius-md: 15px;
+  --bar: 74px;
+}
+body:has(.window-frame) {
+  font-synthesis: none;
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Microsoft YaHei", sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+body:has(.window-frame) button {
+  transition:
+    background-color 0.17s,
+    border-color 0.17s,
+    color 0.17s,
+    transform 0.22s var(--bounce),
+    opacity 0.16s;
+}
+body:has(.window-frame) button:not(:disabled):active {
+  transform: scale(0.97);
+  transition-duration: 0.08s;
+}
+body:has(.window-frame) button:focus-visible {
+  outline-offset: -2px;
+}
+button:is(
+  .settings-link,
+  .search-trigger,
+  .status-refresh,
+  .crumbBack,
+  .service-link,
+  .event-link,
+  .attachedRow,
+  .problem
+) {
+  border: 0;
+  background: transparent;
+}
+.clip {
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.subtle {
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+.window-frame {
+  display: grid;
+  grid-template-columns: var(--nav) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  transition: grid-template-columns 0.34s var(--ease);
+}
+.sidebar {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0 13px 14px;
+  background:
+    linear-gradient(160deg, #6e8fd209, transparent 56%), var(--color-sidebar);
+  border-right: 1px solid var(--color-border);
+  overflow: hidden;
+  user-select: none;
+}
+.sidebar .titlebar {
+  height: 54px;
+  padding: 0 3px 0 7px;
+  justify-content: space-between;
+}
+.fold-trigger {
+  margin-left: auto;
+}
+.app-brand {
+  height: 36px;
+  margin: 9px 9px 24px;
+  user-select: none;
+  gap: 11px;
+}
+.app-brand strong {
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.55px;
+}
+.search-trigger {
+  justify-content: flex-start;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-text-muted);
+  padding: 5px 8px 5px 10px;
+  min-height: 33px;
+  border: 1px solid var(--color-border) !important;
+  border-radius: 9px;
+  background: light-dark(#fff7, #070f2114) !important;
+  margin-bottom: 21px;
+}
+.search-trigger:hover {
+  color: var(--color-text-primary);
+  border-color: var(--color-border-strong) !important;
+}
+.search-trigger kbd {
+  font:
+    500 11px/1.5 -apple-system,
+    BlinkMacSystemFont,
+    sans-serif;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  padding: 0 4px;
+  margin-left: auto;
+}
+.app-navigation {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  position: relative;
+}
+.app-navigation > .selection-indicator {
+  width: auto;
+  position: absolute;
+  inset: 0 0 auto;
+  background: var(--color-primary-soft);
+  height: 39px;
+  border-radius: 10px;
+
+  pointer-events: none;
+}
+.app-navigation button,
+.settings-link {
+  background: transparent;
+  border: 0;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 0 12px;
+  position: relative;
+  border-radius: 10px;
+  color: var(--color-text-secondary);
+  height: 39px;
+  white-space: nowrap;
+  font-size: 14px;
+}
+.app-navigation button:last-child {
+  margin-top: 23px;
+}
+.app-navigation button:last-child:before {
+  position: absolute;
+  content: "";
+  left: 10px;
+  right: 10px;
+  top: -14px;
+  border-top: 1px solid var(--color-border);
+}
+.app-navigation button svg,
+.settings-link svg {
+  color: var(--color-text-muted);
+}
+.app-navigation button:hover:not([aria-current]),
+.settings-link:hover,
+.toCloud:hover {
+  background: var(--color-soft);
+}
+.app-navigation button[aria-current],
+.settings-link[aria-current],
+.app-navigation button[aria-current] svg,
+.settings-link[aria-current] svg {
+  color: var(--color-primary-text);
+  font-weight: 550;
+}
+.side-bottom {
+  margin-top: auto;
+  display: grid;
+  gap: 8px;
+}
+.titlebar-actions {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.settings-link {
+  flex: 1;
+}
+.settings-link[aria-current] {
+  background: var(--color-primary-soft);
+}
+.chrome-update {
+  justify-self: start;
+}
+.workspace {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.workspace > .window-controls {
+  justify-content: flex-end;
+  height: 32px;
+  padding: 0 6px;
+  user-select: none;
+}
+.workspace .main-content {
+  container-type: inline-size;
+  padding: 0 var(--outer) 22px;
+  animation-duration: 0.34s;
+  scrollbar-width: thin;
+}
+.window-frame.custom-controls {
+  --bar: 60px;
+}
+.window-frame.folded {
+  --nav: 70px;
+}
+.folded .sidebar {
+  padding-inline: 11px;
+}
+.folded
+  .sidebar
+  :is(
+    .app-brand strong,
+    .search-trigger span,
+    .search-trigger kbd,
+    .app-navigation button span,
+    .settings-link span
+  ) {
+  display: none;
+}
+.folded
+  .sidebar
+  :is(
+    .titlebar,
+    .search-trigger,
+    .settings-link,
+    .app-brand,
+    .app-navigation button
+  ) {
+  padding: 0;
+  justify-content: center;
+}
+.folded .sidebar .fold-trigger {
+  margin: 0;
+}
+.folded .titlebar-actions {
+  flex-direction: column-reverse;
+}
+.folded .settings-link {
+  width: 100%;
+  flex: none;
+}
+.folded .sidebar .titlebar {
+  height: 79px;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 9px;
+}
+.folded .sidebar .chrome-update {
+  font-size: 0;
+  padding: 6px;
+  justify-self: center;
+}
+.folded .sidebar .window-controls-macos {
+  gap: 4px;
+}
+.folded[data-native-chrome="macos"] .sidebar {
+  padding-inline: 12px;
+}
+.main-content .page-heading,
+.main-content .runtime-panel > .panel-header {
+  min-height: var(--bar);
+  margin: 0;
+  padding: 0;
+  user-select: none;
+}
+.page-heading h1,
+.runtime-panel h1 {
+  font-size: 21px;
+  line-height: 1.5;
+  letter-spacing: -0.5px;
+  font-weight: 600;
+}
+.window-frame .page-heading .btn {
+  min-height: 33px;
+  border-radius: 9px;
+  font-size: 13px;
+}
+.btn-primary {
+  box-shadow:
+    inset 0 1px 0.5px #ffffff21,
+    0 1px 3px #2949a72b;
+}
+.btn-secondary {
+  background: light-dark(#fff, #ffffff09);
+  border-color: light-dark(#24396522, #e7eeff20);
+  color: var(--color-text-primary);
+}
+.btn-secondary:hover:not(:disabled) {
+  background: var(--color-soft);
+}
+.main-content :is(.rules-page, .logs-page, .device-ddns-stack) {
+  gap: 20px;
+}
+.main-content :is(.rules-page, .logs-page, .device-ddns-stack) .page-heading {
+  margin-bottom: -20px;
+}
+.runtime-panel {
+  background: transparent;
+  border: 0;
+  overflow: visible;
+}
+.runtime-panel .runtime-list,
+.toCloud {
+  background: var(--color-card-bg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.runtime-list > div:first-child {
+  border-top: 0;
+}
+.runtime-panel .settings-section {
+  border: 0;
+  padding: 24px 1px 10px;
+}
+.runtime-panel .runtime-list > div {
+  min-height: 51px;
+}
+.window-frame .rules-panel td {
+  height: 60px;
+}
+.window-frame .rules-table,
+.window-frame .proxy-table {
+  min-width: 580px;
+}
+.window-frame .device-detail-header h2 {
+  overflow-wrap: anywhere;
+}
+@container (max-width:760px) {
+  .rules-panel :is(td, th) {
+    padding-inline: 8px;
+  }
+  .rules-panel .rule-name {
+    max-width: 133px;
+  }
+
+  .rules-toolbar .search-box {
+    min-width: 135px;
+  }
+  .device-detail-footer {
+    flex-wrap: wrap;
+  }
+}
+@media (max-width: 980px) {
+  :root:has(.window-frame) {
+    --nav: 172px;
+    --outer: 22px;
+    --pad: 15px;
+  }
+  .sidebar {
+    padding-inline: 10px;
+  }
+  .app-navigation button,
+  .settings-link {
+    gap: 9px;
+  }
+  .sidebar kbd {
+    font-size: 10px;
+  }
+}
+@media (max-width: 880px) {
+  :root:has(.window-frame) {
+    --nav: 160px;
+    --pad: 14px;
+  }
+}
+@media (max-height: 700px) {
+  :root:has(.window-frame) {
+    --bar: 61px;
+    --outer: 22px;
+  }
+  .window-frame.custom-controls {
+    --bar: 50px;
+  }
+  .workspace .main-content {
+    padding-bottom: 14px;
+  }
+  .sidebar .titlebar {
+    height: 46px;
+    min-height: 46px;
+  }
+  .app-brand {
+    margin: 6px 9px 17px;
+  }
+  .search-trigger {
+    margin-bottom: 21px;
+  }
+  .window-frame .rules-panel td {
+    height: 54px;
+  }
+  .device-list-row {
+    padding-block: 7px;
+  }
+}
+@media (max-width: 805px) {
+  .window-frame:not(.folded) {
+    --nav: 64px;
+  }
+  .window-frame:not(.folded)
+    .sidebar
+    :is(
+      .search-trigger span,
+      .search-trigger kbd,
+      .app-navigation button span,
+      .app-brand strong,
+      .settings-link span,
+      .titlebar
+    ) {
+    display: none;
+  }
+  .sidebar {
+    padding: 12px 8px;
+  }
+  .titlebar-actions {
+    flex-direction: column-reverse;
+  }
+  .settings-link {
+    flex: none;
+  }
+  .app-brand {
+    margin: 8px auto 20px;
+  }
+  .sidebar button {
+    justify-content: center;
+  }
+  .main-content :is(.device-ddns-stack, .rules-page, .logs-page) {
+    height: auto;
+  }
+}
+
+.window-frame .toggle-switch input:checked + .toggle-slider::before {
+  background: white;
+}
+.window-frame .toggle-slider::before {
+  transition: transform 0.29s var(--bounce);
+}
+.window-frame .device-list-column .search-box input {
+  font-size: 12px;
+}
+@media (max-width: 980px) {
+  .webdav-service-summary .toolbar {
+    gap: 5px;
+  }
+  .webdav-service-summary .btn {
+    padding-inline: 8px;
+  }
+}

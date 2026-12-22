@@ -3,7 +3,8 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Copy, RefreshCw, Search, Trash2 } from "lucide-react";
 import ConfirmAction from "./ConfirmAction";
 import PageHeading from "./PageHeading";
-import { filterLogs, logText } from "../utils/logs";
+import { useServiceActions } from "./ServiceActions";
+import { filterLogs, logText, logLevel, logModule } from "../utils/logs";
 import { invokeCommand } from "../lib/tauri";
 import type { LogEntry } from "../types";
 
@@ -40,10 +41,15 @@ interface LogChanges {
   total: number;
 }
 
-export default memo(function LogPanel() {
+export default memo(function LogPanel({
+  initialModule = "",
+}: {
+  initialModule?: string;
+}) {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [level, setLevel] = useState("");
-  const [module, setModule] = useState("");
+  const { showLog } = useServiceActions();
+  const [module, setModule] = useState(initialModule);
   const [query, setQuery] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
   const [feedback, setFeedback] = useState("");
@@ -151,6 +157,14 @@ export default memo(function LogPanel() {
               <RefreshCw size={14} className={refreshing ? "spinning" : ""} />
               刷新
             </button>
+            <button
+              className="btn btn-secondary"
+              disabled={!filteredLogs.length}
+              onClick={() => copy(filteredLogs)}
+            >
+              <Copy size={14} />
+              复制日志
+            </button>
           </>
         }
       />
@@ -172,10 +186,10 @@ export default memo(function LogPanel() {
           onChange={(e) => setLevel(e.target.value)}
         >
           <option value="">全部级别</option>
-          <option>INFO</option>
-          <option>WARN</option>
-          <option>ERROR</option>
-          <option>DEBUG</option>
+          <option value="INFO">信息</option>
+          <option value="WARN">警告</option>
+          <option value="ERROR">错误</option>
+          <option value="DEBUG">调试</option>
         </select>
         <select
           className="level-select"
@@ -185,17 +199,11 @@ export default memo(function LogPanel() {
         >
           <option value="">全部模块</option>
           {modules.map((value) => (
-            <option key={value}>{value}</option>
+            <option key={value} value={value}>
+              {logModule(value)}
+            </option>
           ))}
         </select>
-        <button
-          className="btn btn-secondary"
-          disabled={!filteredLogs.length}
-          onClick={() => copy(filteredLogs)}
-        >
-          <Copy size={14} />
-          复制结果
-        </button>
       </div>
       {error && (
         <p className="status-message msg-error" role="alert">
@@ -205,7 +213,7 @@ export default memo(function LogPanel() {
       <section className="panel log-panel">
         <div className="log-table" role="table" aria-label="最近日志">
           <div className="log-head" role="row">
-            {["时间", "级别", "模块", "消息", "复制"].map((name) => (
+            {["时间", "级别", "模块", "事件", "复制"].map((name) => (
               <span role="columnheader" key={name}>
                 {name}
               </span>
@@ -217,18 +225,39 @@ export default memo(function LogPanel() {
             </div>
           )}
           {filteredLogs.map((log) => (
-            <div key={log.id} className="log-row" role="row">
-              <time role="cell" className="log-time">
-                {formatTime(log.time)}
+            <div
+              key={log.id}
+              className="log-row"
+              role="row"
+              tabIndex={0}
+              onClick={() => {
+                if (!window.getSelection()?.toString()) showLog(log);
+              }}
+              onKeyDown={(e) => {
+                if (
+                  e.target === e.currentTarget &&
+                  (e.key === "Enter" || e.key === " ")
+                ) {
+                  e.preventDefault();
+                  showLog(log);
+                }
+              }}
+            >
+              <time
+                role="cell"
+                className="log-time"
+                title={formatTime(log.time)}
+              >
+                {formatTime(log.time).slice(-8)}
               </time>
               <span
                 role="cell"
                 className={`log-level ${levelClass(log.level)}`}
               >
-                {log.level.toUpperCase()}
+                {logLevel(log.level)}
               </span>
               <span role="cell" className="log-module">
-                {log.module}
+                {logModule(log.module)}
               </span>
               <span role="cell" className="log-message">
                 {log.message}
@@ -238,7 +267,10 @@ export default memo(function LogPanel() {
                   className="icon-action"
                   title="复制此条日志"
                   aria-label={`复制 ${log.module} ${log.time} 日志`}
-                  onClick={() => copy([log])}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void copy([log]);
+                  }}
                 >
                   <Copy size={14} />
                 </button>

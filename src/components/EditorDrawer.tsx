@@ -10,6 +10,7 @@ interface EditorDrawerProps {
   onClose: () => void;
   busy?: boolean;
   wide?: boolean;
+  compact?: boolean;
 }
 
 export default function EditorDrawer({
@@ -20,6 +21,7 @@ export default function EditorDrawer({
   onClose,
   busy = false,
   wide = false,
+  compact = false,
 }: EditorDrawerProps) {
   const titleId = useId();
   const dialogRef = useRef<HTMLElement>(null);
@@ -33,9 +35,11 @@ export default function EditorDrawer({
     const app = document.getElementById("root");
     const previousInert = app?.inert ?? false;
     if (app) app.inert = true;
-    dialogRef.current?.focus();
+    const first = dialogRef.current?.querySelector<HTMLElement>("[data-focus]");
+    (first ?? dialogRef.current)?.focus({ preventScroll: true });
     function onKeyDown(event: KeyboardEvent) {
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || document.querySelector("dialog[open]"))
+        return;
       if (event.key === "Escape" && !busyRef.current) {
         event.preventDefault();
         closeRef.current();
@@ -86,7 +90,7 @@ export default function EditorDrawer({
     >
       <section
         ref={dialogRef}
-        className={`editor-drawer${wide ? " drawer-wide" : ""}`}
+        className={`editor-drawer${compact ? " compact-editor" : ""}${wide ? " drawer-wide" : ""}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}

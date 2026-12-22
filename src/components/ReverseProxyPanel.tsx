@@ -1,3 +1,11 @@
+import {
+  CertificateProgress,
+  useCertificateProgress,
+} from "./CertificateProgress";
+import { certificateHint, expiryText } from "../utils/serviceHealth";
+import type { CloseEditor } from "./ServiceActions";
+import ConfirmAction from "./ConfirmAction";
+import CloudAccountField from "./CloudAccountField";
 import { ruleActionResult, type RuleAction } from "../utils/ruleActions";
 import { useEffect, useState } from "react";
 import RuleList from "./RuleList";
@@ -30,8 +38,7 @@ function normalizeRule(rule: ReverseProxyRule): ReverseProxyRule {
     certificate: rule.certificate || (protocol === "HTTPS" ? "backend" : ""),
     acme_email: rule.acme_email || "",
     acme_dns_provider: rule.acme_dns_provider || "aliyun",
-    acme_access_key_id: rule.acme_access_key_id || "",
-    acme_access_key_secret: rule.acme_access_key_secret || "",
+    cloud_account_id: rule.cloud_account_id || "",
     acme_dns_domain: rule.acme_dns_domain || "",
     acme_directory_url:
       rule.acme_directory_url ||
@@ -72,18 +79,17 @@ function createEmptyRule(
   return {
     id: "",
     enabled: true,
-    protocol: "HTTP",
+    protocol: "HTTPS",
     domain: defaultDomain,
     listen_addr: "::",
-    listen_port: "80",
+    listen_port: "443",
     backend_ip: "",
     backend_port: "80",
-    tls: "off",
+    tls: "auto",
     certificate: "",
     acme_email: "",
     acme_dns_provider: "aliyun",
-    acme_access_key_id: "",
-    acme_access_key_secret: "",
+    cloud_account_id: "",
     acme_dns_domain: defaultDnsDomain,
     acme_directory_url: "https://acme-v02.api.letsencrypt.org/directory",
     certificate_path: "",
@@ -104,9 +110,18 @@ function parsePort(value: string): number | null {
 
 export default function ReverseProxyPanel({
   initialRuleId,
+  onDismiss,
+  create = false,
+  edit = false,
+  accountId,
 }: {
   initialRuleId?: string;
+  onDismiss?: CloseEditor;
+  create?: boolean;
+  edit?: boolean;
+  accountId?: string;
 }) {
+  const [removing, setRemoving] = useState(false);
   const [rules, setRulesState] = useState<ReverseProxyRule[]>([]);
   const [editor, setEditor] = useState<ReverseProxyForm>(createEmptyRule);
   const [ddnsHost, setDdnsHost] = useState("");
@@ -117,15 +132,12 @@ export default function ReverseProxyPanel({
   );
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const progress = useCertificateProgress();
   const [issuingCertificate, setIssuingCertificate] = useState(false);
   const [mutating, setMutating] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
 
-  const editorTitle = editor.id ? "编辑反向代理" : "新增反向代理";
-  const ddnsHostHint = ddnsHost
-    ? `默认使用本机 DDNS：${ddnsHost}；仅在其它 Host/CNAME 也指向本机时手动覆盖。`
-    : "未读取到本机 DDNS 域名，请先配置 DDNS 或手动填写完整 Host。";
-
+  const editorTitle = editor.id ? "编辑反向代理规则" : "新建反向代理规则";
   async function loadRules() {
     setLoading(true);
     try {
@@ -133,8 +145,15 @@ export default function ReverseProxyPanel({
         "list_reverse_proxy_rules",
       );
       setRulesState(data.map(normalizeRule));
+      if (
+        edit &&
+        initialRuleId &&
+        !data.some((item) => item.id === initialRuleId)
+      )
+        onDismiss?.("规则已被移除");
       setStatusMessage("");
     } catch (error) {
+      if (edit) onDismiss?.("读取规则失败：" + String(error));
       setRulesState([]);
       setEditor(createEmptyRule(ddnsHost, ddnsBaseDomain));
       setStatusMessage(`读取反向代理规则失败：${String(error)}`);
@@ -192,6 +211,24 @@ export default function ReverseProxyPanel({
       return null;
     }
 
+    if (
+      editor.tls === "auto" &&
+      (!editor.acme_email.trim() ||
+        !(editor.acme_dns_domain.trim() || ddnsBaseDomain))
+    ) {
+      setStatusMessage("请填写 ACME 邮箱和 DNS 主域名");
+      setMessageType("error");
+      const advanced = document.querySelector<HTMLDetailsElement>(
+        ".proxy-extra details",
+      );
+      if (advanced) advanced.open = true;
+      return null;
+    }
+    if (editor.tls === "auto" && !editor.cloud_account_id) {
+      setStatusMessage("请选择阿里云账号");
+      setMessageType("error");
+      return null;
+    }
     const protocol = normalizeProtocol(editor.protocol);
     return {
       id: editor.id,
@@ -206,8 +243,7 @@ export default function ReverseProxyPanel({
       certificate: editor.certificate.trim(),
       acme_email: editor.acme_email.trim(),
       acme_dns_provider: editor.acme_dns_provider.trim() || "aliyun",
-      acme_access_key_id: editor.acme_access_key_id.trim(),
-      acme_access_key_secret: editor.acme_access_key_secret.trim(),
+      cloud_account_id: editor.cloud_account_id,
       acme_dns_domain: editor.acme_dns_domain.trim() || ddnsBaseDomain,
       acme_directory_url:
         editor.acme_directory_url.trim() ||
@@ -251,6 +287,7 @@ export default function ReverseProxyPanel({
       );
       setMessageType(issue ? "error" : "success");
       setEditorOpen(false);
+      onDismiss?.(issue ? "规则已保存，" + saved.status : "规则已保存");
       notifyDataChanged();
     } catch (error) {
       setStatusMessage(`保存反向代理规则失败：${String(error)}`);
@@ -277,18 +314,18 @@ export default function ReverseProxyPanel({
         { rule: payload },
       );
       applySavedRule(payload);
+      notifyDataChanged();
       const issued = await invokeCommand<ReverseProxyRule>(
         "issue_reverse_proxy_certificate",
         {
           ruleId: payload.id,
+          progress: progress.channel(),
         },
       );
       applySavedRule(issued);
       const issue = issued.enabled && issued.status !== "正常";
       setStatusMessage(
-        issue
-          ? `证书已签发，监听状态为${issued.status}`
-          : "自动证书已申请或续期",
+        issue ? `证书已签发，监听状态为${issued.status}` : "证书已签发",
       );
       setMessageType(issue ? "error" : "success");
       notifyDataChanged();
@@ -296,6 +333,7 @@ export default function ReverseProxyPanel({
       setStatusMessage(`自动证书申请失败：${String(error)}`);
       setMessageType("error");
     } finally {
+      if (onDismiss) window.dispatchEvent(new Event("homenet:rules-changed"));
       setIssuingCertificate(false);
       window.setTimeout(() => setStatusMessage(""), 5200);
     }
@@ -308,6 +346,7 @@ export default function ReverseProxyPanel({
   }
 
   function cancelEdit() {
+    onDismiss?.();
     setEditorOpen(false);
     setStatusMessage("");
   }
@@ -324,6 +363,10 @@ export default function ReverseProxyPanel({
         },
       );
       setRulesState(updated.map(normalizeRule));
+      if (action === "delete") {
+        setEditorOpen(false);
+        onDismiss?.("规则已删除");
+      }
       const result = ruleActionResult(updated, ids, action);
       setStatusMessage(result.message);
       setMessageType(result.type);
@@ -346,48 +389,98 @@ export default function ReverseProxyPanel({
   }
 
   useEffect(() => {
-    loadRules();
-    loadDdnsHost();
+    if (!onDismiss || edit) void loadRules();
+    const reload = () => {
+      if (!onDismiss) void loadRules();
+    };
+    window.addEventListener("homenet:rules-changed", reload);
+    void loadDdnsHost();
+    if (create) {
+      if (accountId)
+        setEditor({ ...createEmptyRule(), cloud_account_id: accountId });
+      setEditorOpen(true);
+    }
+    return () => window.removeEventListener("homenet:rules-changed", reload);
   }, []);
+  const [pendingEdit, setPendingEdit] = useState(
+    edit ? initialRuleId : undefined,
+  );
+  useEffect(() => {
+    const found = rules.find((r) => r.id === pendingEdit);
+    if (found) {
+      setPendingEdit(undefined);
+      startEdit(found);
+    }
+  }, [rules, pendingEdit]);
 
+  const hasSavedCertificateSettings =
+    rules.some(
+      (r) =>
+        r.id === editor.id &&
+        r.tls === "auto" &&
+        !!r.acme_email &&
+        !!r.acme_dns_domain,
+    ) && !editor.certificate_last_error;
+  const certificateFields = (
+    <>
+      <label className="field-label">
+        <span>ACME 邮箱</span>
+        <div className="field-control">
+          <input
+            value={editor.acme_email}
+            type="email"
+            onChange={(event) => updateEditor("acme_email", event.target.value)}
+          />
+        </div>
+      </label>
+      <label className="field-label">
+        <span>DNS 主域名</span>
+        <div className="field-control">
+          <input
+            value={editor.acme_dns_domain}
+            placeholder="example.com"
+            onChange={(event) =>
+              updateEditor("acme_dns_domain", event.target.value)
+            }
+          />
+        </div>
+      </label>
+    </>
+  );
   return (
     <>
-      <RuleList
-        proxy
-        initialRuleId={initialRuleId}
-        rules={rules}
-        loading={loading}
-        busy={mutating}
-        onRefresh={loadRules}
-        onEdit={startEdit}
-        onMutate={mutateRules}
-        message={editorOpen ? "" : statusMessage}
-        messageType={messageType}
-      />
+      {!onDismiss && (
+        <RuleList
+          proxy
+          initialRuleId={initialRuleId}
+          rules={rules}
+          loading={loading}
+          busy={mutating}
+          onRefresh={loadRules}
+          onEdit={startEdit}
+          onMutate={mutateRules}
+          message={editorOpen ? "" : statusMessage}
+          messageType={messageType}
+        />
+      )}
       {editorOpen ? (
         <EditorDrawer
+          compact
           title={editorTitle}
           onClose={cancelEdit}
           busy={saving || issuingCertificate}
-          wide
           footer={
             <>
-              <button
-                className="btn btn-secondary"
-                type="button"
-                disabled={saving || issuingCertificate || editor.tls !== "auto"}
-                onClick={issueCertificate}
-              >
-                申请/续期
-              </button>
-              <button
-                className="btn btn-primary"
-                type="button"
-                disabled={saving || issuingCertificate}
-                onClick={saveRule}
-              >
-                保存代理
-              </button>
+              {editor.id && (
+                <button
+                  type="button"
+                  className="text-button danger-text"
+                  disabled={saving || mutating || issuingCertificate}
+                  onClick={() => setRemoving(true)}
+                >
+                  删除规则
+                </button>
+              )}
               <button
                 className="btn btn-secondary"
                 type="button"
@@ -396,6 +489,18 @@ export default function ReverseProxyPanel({
               >
                 取消
               </button>
+              <button
+                className="btn btn-primary"
+                type="button"
+                disabled={saving || issuingCertificate}
+                onClick={saveRule}
+              >
+                {saving
+                  ? "正在保存"
+                  : editor.id || !editor.enabled
+                    ? "保存"
+                    : "创建并启用"}
+              </button>{" "}
             </>
           }
         >
@@ -404,255 +509,229 @@ export default function ReverseProxyPanel({
               {statusMessage}
             </p>
           ) : null}
-          <div className="editor-section">
-            <div className="proxy-editor-grid">
-              <h3 className="form-section-title">域名入口</h3>
-              <label className="field-label">
-                <span>协议</span>
-                <div className="field-control">
-                  <select
-                    value={editor.protocol}
+          {issuingCertificate && <CertificateProgress stage={progress.stage} />}
+          <div className="proxy-editor-grid">
+            <label className="field-label wide-field">
+              <span>规则名称</span>
+              <div className="field-control">
+                <input
+                  data-focus
+                  value={editor.remark}
+                  onChange={(event) =>
+                    updateEditor("remark", event.target.value)
+                  }
+                />
+              </div>
+            </label>
+            <label className="field-label wide-field">
+              <span>域名</span>
+              <div className="field-control">
+                <div
+                  className={`domain-match-control ${ddnsHost ? "" : "domain-match-control-single"}`.trim()}
+                >
+                  <input
+                    value={editor.domain}
+                    placeholder={ddnsHost || "home.example.com"}
                     onChange={(event) =>
-                      updateEditor("protocol", event.target.value)
+                      updateEditor("domain", event.target.value)
                     }
-                  >
-                    <option>HTTP</option>
-                    <option>HTTPS</option>
-                  </select>
-                  <small className="field-hint">选择外部访问使用的协议。</small>
+                  />
+                  {ddnsHost ? (
+                    <button
+                      className="domain-fill-button"
+                      title={"使用本机 DDNS 域名 " + ddnsHost}
+                      type="button"
+                      onClick={() => updateEditor("domain", ddnsHost)}
+                    >
+                      DDNS
+                    </button>
+                  ) : null}
                 </div>
-              </label>
-              <label className="field-label">
-                <span>匹配域名</span>
-                <div className="field-control">
-                  <div
-                    className={`domain-match-control ${ddnsHost ? "" : "domain-match-control-single"}`.trim()}
-                  >
-                    <input
-                      value={editor.domain}
-                      placeholder={ddnsHost || "home.example.com"}
+              </div>
+            </label>
+            <label className="field-label">
+              <span>协议</span>
+              <div className="field-control">
+                <select
+                  value={editor.protocol}
+                  onChange={(event) => {
+                    const protocol = event.target.value;
+                    setEditor((current) => ({
+                      ...current,
+                      protocol,
+                      tls:
+                        protocol === "HTTP"
+                          ? "off"
+                          : current.tls === "off"
+                            ? "passthrough"
+                            : current.tls,
+                      listen_port:
+                        !current.id &&
+                        current.listen_port ===
+                          (protocol === "HTTP" ? "443" : "80")
+                          ? protocol === "HTTP"
+                            ? "80"
+                            : "443"
+                          : current.listen_port,
+                    }));
+                  }}
+                >
+                  <option>HTTP</option>
+                  <option>HTTPS</option>
+                </select>
+              </div>
+            </label>
+            <label className="field-label">
+              <span>监听端口</span>
+              <div className="field-control">
+                <input
+                  value={editor.listen_port}
+                  type="text"
+                  inputMode="numeric"
+                  onChange={(event) =>
+                    updateEditor("listen_port", event.target.value.trim())
+                  }
+                />
+              </div>
+            </label>
+            <label className="field-label">
+              <span>目标地址</span>
+              <div className="field-control">
+                <input
+                  placeholder="内网 IP 或主机名"
+                  value={editor.backend_ip}
+                  onChange={(event) =>
+                    updateEditor("backend_ip", event.target.value)
+                  }
+                />
+              </div>
+            </label>
+            <label className="field-label">
+              <span>目标端口</span>
+              <div className="field-control">
+                <input
+                  value={editor.backend_port}
+                  type="text"
+                  inputMode="numeric"
+                  onChange={(event) =>
+                    updateEditor("backend_port", event.target.value.trim())
+                  }
+                />
+              </div>
+            </label>
+            {editor.protocol === "HTTPS" && (
+              <div className="tls-line wide-field">
+                <label className="field-label">
+                  <span>TLS</span>
+                  <div className="field-control">
+                    <select
+                      value={editor.tls}
                       onChange={(event) =>
-                        updateEditor("domain", event.target.value)
+                        updateEditor("tls", event.target.value)
+                      }
+                    >
+                      <option value="off">关闭</option>
+                      <option value="passthrough">HTTPS 透传</option>
+                      <option value="auto">自动证书</option>
+                      <option value="manual">手动证书</option>
+                    </select>
+                  </div>
+                </label>
+                <span className="subtle">
+                  {editor.tls === "auto" &&
+                    expiryText(
+                      certificateHint(editor.certificate_expires_at)?.label ||
+                        "尚未签发",
+                    )}
+                </span>
+              </div>
+            )}
+            {editor.tls === "auto" && (
+              <>
+                <CloudAccountField
+                  value={editor.cloud_account_id}
+                  selectDefault={!editor.id || !editor.cloud_account_id}
+                  onChange={(id) => updateEditor("cloud_account_id", id)}
+                  disabled={saving || issuingCertificate}
+                />
+                {!hasSavedCertificateSettings && certificateFields}
+                {editor.certificate_last_error && (
+                  <p className="action-error wide-field">
+                    {editor.certificate_last_error}
+                  </p>
+                )}
+              </>
+            )}
+            {editor.tls === "manual" ? (
+              <>
+                <label className="field-label">
+                  <span>证书文件</span>
+                  <div className="field-control">
+                    <input
+                      value={editor.certificate_path}
+                      placeholder="fullchain.pem"
+                      onChange={(event) =>
+                        updateEditor("certificate_path", event.target.value)
                       }
                     />
-                    {ddnsHost ? (
-                      <button
-                        className="domain-fill-button"
-                        type="button"
-                        onClick={() => updateEditor("domain", ddnsHost)}
-                      >
-                        DDNS
-                      </button>
-                    ) : null}
+                    <small className="field-hint">
+                      填写 PEM 证书链文件路径。
+                    </small>
                   </div>
-                  <small className="field-hint">{ddnsHostHint}</small>
-                </div>
-              </label>
-              <label className="field-label">
-                <span>监听地址</span>
-                <div className="field-control">
-                  <input
-                    value={editor.listen_addr}
-                    onChange={(event) =>
-                      updateEditor("listen_addr", event.target.value)
-                    }
-                  />
-                  <small className="field-hint">
-                    默认 ::，表示监听本机全部地址。
-                  </small>
-                </div>
-              </label>
-              <label className="field-label">
-                <span>监听端口</span>
-                <div className="field-control">
-                  <input
-                    value={editor.listen_port}
-                    type="text"
-                    inputMode="numeric"
-                    onChange={(event) =>
-                      updateEditor("listen_port", event.target.value.trim())
-                    }
-                  />
-                  <small className="field-hint">
-                    外部访问入口端口，HTTP 常用 80。
-                  </small>
-                </div>
-              </label>
-              <h3 className="form-section-title">后端服务</h3>
-              <label className="field-label">
-                <span>后端地址</span>
-                <div className="field-control">
-                  <input
-                    value={editor.backend_ip}
-                    onChange={(event) =>
-                      updateEditor("backend_ip", event.target.value)
-                    }
-                  />
-                  <small className="field-hint">
-                    填写内网后端服务 IP 或主机名。
-                  </small>
-                </div>
-              </label>
-              <label className="field-label">
-                <span>后端端口</span>
-                <div className="field-control">
-                  <input
-                    value={editor.backend_port}
-                    type="text"
-                    inputMode="numeric"
-                    onChange={(event) =>
-                      updateEditor("backend_port", event.target.value.trim())
-                    }
-                  />
-                  <small className="field-hint">后端服务实际监听端口。</small>
-                </div>
-              </label>
-              <h3 className="form-section-title">TLS 与证书</h3>
-              <label className="field-label">
-                <span>TLS</span>
-                <div className="field-control">
-                  <select
-                    value={editor.tls}
-                    onChange={(event) =>
-                      updateEditor("tls", event.target.value)
-                    }
-                  >
-                    <option value="off">关闭</option>
-                    <option value="passthrough">HTTPS 透传</option>
-                    <option value="auto">自动证书</option>
-                    <option value="manual">手动证书</option>
-                  </select>
-                  <small className="field-hint">
-                    按后端证书能力选择 TLS 处理方式。
-                  </small>
-                </div>
-              </label>
-              {editor.tls === "auto" ? (
-                <>
-                  <label className="field-label">
-                    <span>ACME 邮箱</span>
-                    <div className="field-control">
-                      <input
-                        value={editor.acme_email}
-                        type="email"
-                        onChange={(event) =>
-                          updateEditor("acme_email", event.target.value)
-                        }
-                      />
-                      <small className="field-hint">
-                        用于接收证书签发和过期通知。
-                      </small>
-                    </div>
-                  </label>
-                  <label className="field-label">
-                    <span>DNS 主域名</span>
-                    <div className="field-control">
-                      <input
-                        value={editor.acme_dns_domain}
-                        placeholder="example.com"
-                        onChange={(event) =>
-                          updateEditor("acme_dns_domain", event.target.value)
-                        }
-                      />
-                      <small className="field-hint">
-                        填写 DNS 验证所在主域名。
-                      </small>
-                    </div>
-                  </label>
-                  <label className="field-label">
-                    <span>AccessKey ID</span>
-                    <div className="field-control">
-                      <input
-                        value={editor.acme_access_key_id}
-                        onChange={(event) =>
-                          updateEditor("acme_access_key_id", event.target.value)
-                        }
-                      />
-                      <small className="field-hint">
-                        用于自动创建 DNS 验证记录。
-                      </small>
-                    </div>
-                  </label>
-                  <label className="field-label">
-                    <span>AccessKey Secret</span>
-                    <div className="field-control">
-                      <input
-                        value={editor.acme_access_key_secret}
-                        type="password"
-                        onChange={(event) =>
-                          updateEditor(
-                            "acme_access_key_secret",
-                            event.target.value,
-                          )
-                        }
-                      />
-                      <small className="field-hint">
-                        仅用于证书申请时访问 DNS API。
-                      </small>
-                    </div>
-                  </label>
-                  <label className="field-label">
-                    <span>预计到期时间</span>
-                    <div className="field-control">
-                      <input
-                        value={editor.certificate_expires_at || "未申请"}
-                        readOnly
-                      />
-                      <small className="field-hint">
-                        按最近一次签发日期估算。
-                      </small>
-                    </div>
-                  </label>
-                  {editor.certificate_last_error ? (
-                    <label className="field-label wide-field">
-                      <span>证书错误</span>
-                      <div className="field-control">
-                        <input value={editor.certificate_last_error} readOnly />
-                        <small className="field-hint">
-                          显示最近一次自动证书申请失败原因。
-                        </small>
-                      </div>
-                    </label>
-                  ) : null}
-                </>
-              ) : null}
-              {editor.tls === "manual" ? (
-                <>
-                  <label className="field-label">
-                    <span>证书文件</span>
-                    <div className="field-control">
-                      <input
-                        value={editor.certificate_path}
-                        placeholder="fullchain.pem"
-                        onChange={(event) =>
-                          updateEditor("certificate_path", event.target.value)
-                        }
-                      />
-                      <small className="field-hint">
-                        填写 PEM 证书链文件路径。
-                      </small>
-                    </div>
-                  </label>
-                  <label className="field-label">
-                    <span>私钥文件</span>
-                    <div className="field-control">
-                      <input
-                        value={editor.private_key_path}
-                        placeholder="private-key.pem"
-                        onChange={(event) =>
-                          updateEditor("private_key_path", event.target.value)
-                        }
-                      />
-                      <small className="field-hint">
-                        填写与证书匹配的私钥文件路径。
-                      </small>
-                    </div>
-                  </label>
-                </>
-              ) : null}
-              <details className="proxy-advanced wide-field">
+                </label>
+                <label className="field-label">
+                  <span>私钥文件</span>
+                  <div className="field-control">
+                    <input
+                      value={editor.private_key_path}
+                      placeholder="private-key.pem"
+                      onChange={(event) =>
+                        updateEditor("private_key_path", event.target.value)
+                      }
+                    />
+                    <small className="field-hint">
+                      填写与证书匹配的私钥文件路径。
+                    </small>
+                  </div>
+                </label>
+              </>
+            ) : null}
+            <div className="wide-field proxy-extra">
+              <details className="advanced">
                 <summary>高级设置</summary>
                 <div className="proxy-editor-grid">
+                  {editor.tls === "auto" &&
+                    hasSavedCertificateSettings &&
+                    certificateFields}
+                  <label className="field-label">
+                    <span>监听地址</span>
+                    <div className="field-control">
+                      <input
+                        title="默认 :: 监听本机全部地址"
+                        value={editor.listen_addr}
+                        onChange={(event) =>
+                          updateEditor("listen_addr", event.target.value)
+                        }
+                      />
+                    </div>
+                  </label>
+                  {editor.tls === "auto" && editor.certificate_expires_at && (
+                    <label className="field-label">
+                      <span>预计到期时间</span>
+                      <div className="field-control">
+                        <input
+                          value={
+                            editor.certificate_expires_at
+                              ? new Date(
+                                  editor.certificate_expires_at,
+                                ).toLocaleString("zh-CN", { hour12: false })
+                              : "未申请"
+                          }
+                          readOnly
+                        />
+                      </div>
+                    </label>
+                  )}
                   <label className="field-label wide-field">
                     <span>证书配置</span>
                     <div className="field-control">
@@ -709,37 +788,47 @@ export default function ReverseProxyPanel({
                     </>
                   )}
                 </div>
-              </details>
-            </div>
-            <div className="proxy-editor-footer">
-              <label className="field-label proxy-remark">
-                <span>备注</span>
-                <div className="field-control">
+                <label className="setting-toggle">
+                  <span>启用此代理</span>
                   <input
-                    value={editor.remark}
+                    type="checkbox"
+                    checked={editor.enabled}
                     onChange={(event) =>
-                      updateEditor("remark", event.target.value)
+                      updateEditor("enabled", event.target.checked)
                     }
                   />
-                  <small className="field-hint">
-                    可填写用途、服务名或维护说明。
-                  </small>
+                </label>
+              </details>
+              {editor.tls === "auto" && (
+                <div className="issue-now">
+                  <button
+                    className="btn btn-secondary"
+                    type="button"
+                    disabled={
+                      saving || issuingCertificate || editor.tls !== "auto"
+                    }
+                    onClick={issueCertificate}
+                  >
+                    申请或续签
+                  </button>
                 </div>
-              </label>
+              )}
             </div>
           </div>
-          <label className="setting-toggle">
-            <span>启用此代理</span>
-            <input
-              type="checkbox"
-              checked={editor.enabled}
-              onChange={(event) =>
-                updateEditor("enabled", event.target.checked)
-              }
-            />
-          </label>
         </EditorDrawer>
       ) : null}
+      {removing && (
+        <ConfirmAction
+          title="删除规则？"
+          detail={"将停止并删除「" + (editor.remark || editor.domain) + "」。"}
+          action="删除规则"
+          onCancel={() => setRemoving(false)}
+          onConfirm={() => {
+            setRemoving(false);
+            void mutateRules("delete", [editor.id]);
+          }}
+        />
+      )}
     </>
   );
 }

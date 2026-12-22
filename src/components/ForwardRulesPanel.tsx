@@ -1,3 +1,5 @@
+import type { CloseEditor } from "./ServiceActions";
+import ConfirmAction from "./ConfirmAction";
 import { ruleActionResult, type RuleAction } from "../utils/ruleActions";
 import { useEffect, useState } from "react";
 import RuleList from "./RuleList";
@@ -70,9 +72,16 @@ function parsePort(value: string): number | null {
 
 export default function ForwardRulesPanel({
   initialRuleId,
+  onDismiss,
+  create = false,
+  edit = false,
 }: {
   initialRuleId?: string;
+  onDismiss?: CloseEditor;
+  create?: boolean;
+  edit?: boolean;
 }) {
+  const [removing, setRemoving] = useState(false);
   const [rules, setRulesState] = useState<ForwardRule[]>([]);
   const [editorForm, setEditorForm] =
     useState<ForwardRuleForm>(createEmptyRule);
@@ -89,8 +98,15 @@ export default function ForwardRulesPanel({
     try {
       const data = await invokeCommand<ForwardRule[]>("list_forward_rules");
       setRulesState(data.map(normalizeRule));
+      if (
+        edit &&
+        initialRuleId &&
+        !data.some((item) => item.id === initialRuleId)
+      )
+        onDismiss?.("规则已被移除");
       setStatusMessage("");
     } catch (error) {
+      if (edit) onDismiss?.("读取规则失败：" + String(error));
       setRulesState([]);
       setStatusMessage(`读取转发规则失败：${String(error)}`);
       setMessageType("error");
@@ -109,7 +125,7 @@ export default function ForwardRulesPanel({
     const targetPort = parsePort(editorForm.target_port);
 
     if (!editorForm.target_ip.trim()) {
-      setStatusMessage("请填写目标设备 IP");
+      setStatusMessage("请填写目标地址");
       setMessageType("error");
       return null;
     }
@@ -158,6 +174,7 @@ export default function ForwardRulesPanel({
       );
       setMessageType(issue ? "error" : "success");
       setEditorOpen(false);
+      onDismiss?.(issue ? "规则已保存，" + saved.status : "规则已保存");
       notifyDataChanged();
     } catch (error) {
       setStatusMessage(`保存转发规则失败：${String(error)}`);
@@ -186,6 +203,10 @@ export default function ForwardRulesPanel({
         },
       );
       setRulesState(updated.map(normalizeRule));
+      if (action === "delete") {
+        setEditorOpen(false);
+        onDismiss?.("规则已删除");
+      }
       const result = ruleActionResult(updated, ids, action);
       setStatusMessage(result.message);
       setMessageType(result.type);
@@ -208,33 +229,68 @@ export default function ForwardRulesPanel({
   }
 
   useEffect(() => {
-    loadRules();
+    if (!onDismiss || edit) void loadRules();
+    const reload = () => {
+      if (!onDismiss) void loadRules();
+    };
+    window.addEventListener("homenet:rules-changed", reload);
+    if (create) setEditorOpen(true);
+    return () => window.removeEventListener("homenet:rules-changed", reload);
   }, []);
+  const [pendingEdit, setPendingEdit] = useState(
+    edit ? initialRuleId : undefined,
+  );
+  useEffect(() => {
+    const found = rules.find((r) => r.id === pendingEdit);
+    if (found) {
+      setPendingEdit(undefined);
+      startEdit(found);
+    }
+  }, [rules, pendingEdit]);
 
   return (
     <>
-      <RuleList
-        initialRuleId={initialRuleId}
-        rules={rules}
-        loading={loading}
-        busy={mutating}
-        onRefresh={loadRules}
-        onEdit={startEdit}
-        onMutate={mutateRules}
-        message={editorOpen ? "" : statusMessage}
-        messageType={messageType}
-      />
+      {!onDismiss && (
+        <RuleList
+          initialRuleId={initialRuleId}
+          rules={rules}
+          loading={loading}
+          busy={mutating}
+          onRefresh={loadRules}
+          onEdit={startEdit}
+          onMutate={mutateRules}
+          message={editorOpen ? "" : statusMessage}
+          messageType={messageType}
+        />
+      )}
       {editorOpen ? (
         <EditorDrawer
-          title={editorForm.id ? "编辑转发规则" : "新增转发规则"}
-          onClose={() => setEditorOpen(false)}
+          compact
+          title={editorForm.id ? "编辑转发规则" : "新建转发规则"}
+          onClose={() => {
+            setEditorOpen(false);
+            onDismiss?.();
+          }}
           busy={saving}
           footer={
             <>
+              {editorForm.id && (
+                <button
+                  type="button"
+                  className="text-button danger-text"
+                  disabled={saving || mutating}
+                  onClick={() => setRemoving(true)}
+                >
+                  删除规则
+                </button>
+              )}
               <button
                 className="btn btn-secondary"
                 disabled={saving}
-                onClick={() => setEditorOpen(false)}
+                onClick={() => {
+                  setEditorOpen(false);
+                  onDismiss?.();
+                }}
               >
                 取消
               </button>
@@ -243,7 +299,11 @@ export default function ForwardRulesPanel({
                 disabled={saving}
                 onClick={saveRule}
               >
-                {saving ? "正在保存" : "保存规则"}
+                {saving
+                  ? "正在保存"
+                  : editorForm.id || !editorForm.enabled
+                    ? "保存"
+                    : "创建并启用"}
               </button>
             </>
           }
@@ -255,38 +315,23 @@ export default function ForwardRulesPanel({
           ) : null}
           <div className="forward-editor-grid">
             <label className="field-label wide-field">
-              <span>规则备注</span>
+              <span>规则名称</span>
               <input
+                data-focus
                 value={editorForm.remark}
                 placeholder="例如 NAS 管理"
                 onChange={(event) => updateEditor("remark", event.target.value)}
               />
             </label>
-            <h3 className="form-section-title">外部入口</h3>
+
             <FieldSelect
-              label="传输协议"
+              label="协议"
               value={editorForm.protocol}
               options={protocolOptions}
               disabled={saving}
               onChange={(value) => updateEditor("protocol", value)}
             />
-            <FieldSelect
-              label="转发模式"
-              value={editorForm.mode}
-              options={modeOptions}
-              disabled={saving}
-              onChange={(value) => updateEditor("mode", value)}
-            />
-            <label className="field-label">
-              <span>监听地址</span>
-              <input
-                value={editorForm.listen_addr}
-                onChange={(event) =>
-                  updateEditor("listen_addr", event.target.value)
-                }
-              />
-              <small className="field-hint">默认 ::，监听本机全部地址</small>
-            </label>
+
             <label className="field-label">
               <span>监听端口</span>
               <input
@@ -296,11 +341,10 @@ export default function ForwardRulesPanel({
                   updateEditor("listen_port", event.target.value.trim())
                 }
               />
-              <small className="field-hint">端口范围 1-65535</small>
             </label>
-            <h3 className="form-section-title">目标服务</h3>
+
             <label className="field-label">
-              <span>目标设备 IP</span>
+              <span>目标地址</span>
               <input
                 value={editorForm.target_ip}
                 onChange={(event) =>
@@ -318,39 +362,80 @@ export default function ForwardRulesPanel({
                 }
               />
             </label>
-            <div className="binding-preview wide-field">
-              <span className="text-muted">连接路径预览</span>
-              <p className="mono">
-                {formatEndpoint(
-                  editorForm.listen_addr || "::",
-                  editorForm.listen_port || "--",
-                )}
+            <details className="advanced wide-field">
+              <summary>高级设置</summary>
+              <div className="form-grid">
+                <label className="field-label">
+                  <span>监听地址</span>
+                  <input
+                    value={editorForm.listen_addr}
+                    onChange={(event) =>
+                      updateEditor("listen_addr", event.target.value)
+                    }
+                  />
+                  <small className="field-hint">
+                    默认 ::，监听本机全部地址
+                  </small>
+                </label>
+                <FieldSelect
+                  label="转发模式"
+                  value={editorForm.mode}
+                  options={modeOptions}
+                  disabled={saving}
+                  onChange={(value) => updateEditor("mode", value)}
+                />
+                <div className="binding-preview wide-field">
+                  <span className="text-muted">连接路径预览</span>
+                  <p className="mono">
+                    {formatEndpoint(
+                      editorForm.listen_addr || "::",
+                      editorForm.listen_port || "--",
+                    )}
+                  </p>
+                  <p className="mono">
+                    <span className="route-arrow">↳</span>
+                    {formatEndpoint(
+                      editorForm.target_ip || "目标 IP",
+                      editorForm.target_port || "--",
+                    )}
+                  </p>
+                </div>
+                <label className="setting-toggle wide-field">
+                  <span>启用此规则</span>
+                  <input
+                    type="checkbox"
+                    checked={editorForm.enabled}
+                    onChange={(event) =>
+                      updateEditor("enabled", event.target.checked)
+                    }
+                  />
+                </label>
+              </div>
+              <p className="form-note">
+                <Info size={15} />
+                保存后立即监听。公网访问还需确保路由器和防火墙允许对应端口。
               </p>
-              <p className="mono">
-                <span className="route-arrow">↳</span>
-                {formatEndpoint(
-                  editorForm.target_ip || "目标 IP",
-                  editorForm.target_port || "--",
-                )}
-              </p>
-            </div>
-            <label className="setting-toggle wide-field">
-              <span>启用此规则</span>
-              <input
-                type="checkbox"
-                checked={editorForm.enabled}
-                onChange={(event) =>
-                  updateEditor("enabled", event.target.checked)
-                }
-              />
-            </label>
+            </details>
           </div>
-          <p className="form-note">
-            <Info size={15} />
-            保存后立即监听。公网访问还需确保路由器和防火墙允许对应端口。
-          </p>
         </EditorDrawer>
       ) : null}
+      {removing && (
+        <ConfirmAction
+          title="删除规则？"
+          detail={
+            "将停止并删除「" +
+            (editorForm.remark ||
+              editorForm.protocol + " " + editorForm.listen_port) +
+            "」。"
+          }
+          action="删除规则"
+          onCancel={() => setRemoving(false)}
+          onConfirm={() => {
+            setRemoving(false);
+            void mutateRules("delete", [editorForm.id]);
+          }}
+        />
+      )}
     </>
   );
 }

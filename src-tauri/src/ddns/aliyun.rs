@@ -15,6 +15,8 @@ const API_VERSION: &str = "2015-01-09";
 
 #[derive(Debug, Deserialize)]
 struct AliyunResponse {
+    #[serde(rename = "TotalCount")]
+    total_count: Option<u64>,
     #[serde(rename = "DomainRecords")]
     domain_records: Option<DomainRecords>,
     #[serde(rename = "RecordId")]
@@ -150,6 +152,30 @@ impl AliyunDdns {
             self.delete_domain_record(&record.record_id).await?;
         }
         Ok(())
+    }
+
+    /// Read only. A scoped RAM key can check a single configured host instead.
+    pub async fn verify_account(&self, host: &str) -> Result<(), String> {
+        let mut params = BTreeMap::new();
+        if host.is_empty() {
+            params.insert("Action".into(), "DescribeDomains".into());
+        } else {
+            params.insert("Action".into(), "DescribeSubDomainRecords".into());
+            params.insert("SubDomain".into(), host.into());
+        }
+        params.insert("PageSize".into(), "1".into());
+        let response = self.call_api(params).await.map_err(|_| "无法连接阿里云 DNS，请检查网络后重试")?;
+        match response.code.as_deref() {
+            None if response.request_id.is_some() && response.total_count.is_some() => Ok(()),
+            None => Err("阿里云未返回有效的 DNS 查询结果".into()),
+            Some(code) if code.contains("Forbidden") || code.contains("AccessDenied") =>
+                Err("当前密钥缺少查询权限，请指定有权访问的验证域名或检查 RAM 权限".into()),
+            Some(code) if code.contains("InvalidAccessKey") || code.contains("Signature") =>
+                Err("阿里云身份验证失败，请核对 AccessKey ID 和 Secret".into()),
+            Some(code) if code.len() < 100 && code.chars().all(|v| v.is_ascii_alphanumeric() || v == '.') =>
+                Err(format!("阿里云 DNS 验证失败（{code}）")),
+            _ => Err("阿里云 DNS 验证失败".into()),
+        }
     }
 
     /// Test connectivity and credentials by querying DNS records.

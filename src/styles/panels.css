@@ -643,7 +643,7 @@ td small {
   overflow: hidden;
   box-shadow: var(--shadow-soft);
   outline: none;
-  animation: drawer-enter 0.18s ease-out;
+  animation: drawer-enter .34s var(--bounce,ease-out);
 }
 .drawer-wide {
   width: min(700px, 100%);

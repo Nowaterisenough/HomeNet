@@ -1,5 +1,6 @@
 mod autostart;
 mod certificates;
+mod cloud;
 mod commands;
 mod config;
 mod config_store;
@@ -59,6 +60,13 @@ pub fn run() {
         );
     }
 
+    // Avoid flashing a main window when starting in the menu bar.
+    let mut context = tauri::generate_context!();
+    if app_config.start_minimized {
+        if let Some(main) = context.config_mut().app.windows.iter_mut().find(|w| w.label == "main") {
+            main.visible = false;
+        }
+    }
     // Wrap config and forward manager in shared state.
     let app_state = commands::AppState {
         ddns_config_changed: tokio::sync::watch::channel(()).0,
@@ -78,6 +86,10 @@ pub fn run() {
         .manage(app_state)
         .invoke_handler(tauri::generate_handler![
             commands::get_runtime_status,
+            cloud::list_cloud_accounts,
+            cloud::save_cloud_account,
+            cloud::verify_cloud_account,
+            cloud::manage_cloud_account,
             commands::get_ddns_config,
             commands::save_ddns_config,
             commands::test_ddns_connection,
@@ -115,6 +127,8 @@ pub fn run() {
             commands::get_log_changes,
             commands::clear_logs,
             commands::restart_app,
+            commands::get_start_minimized,
+            commands::set_start_minimized,
             commands::get_auto_start,
             commands::set_auto_start,
             commands::get_auto_update_check,
@@ -142,6 +156,7 @@ pub fn run() {
 
             // -- system tray ---------------------------------------------
             if let Err(e) = tray::setup_tray(app.handle()) {
+                tray::show_main_window(app.handle());
                 // Keep a way to reopen the main window if the menu bar icon failed.
                 #[cfg(target_os = "macos")]
                 app.set_activation_policy(tauri::ActivationPolicy::Regular);
@@ -191,7 +206,7 @@ pub fn run() {
             config::add_log("info", "系统", "应用初始化完成");
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application");
 
     #[cfg(target_os = "macos")]

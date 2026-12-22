@@ -165,6 +165,7 @@ async fn load_or_create_account(
 fn acme_dns_config(rule: &ReverseProxyRule) -> DdnsConfig {
     DdnsConfig {
         enabled: true,
+        cloud_account_id: rule.cloud_account_id.clone(),
         provider: rule.acme_dns_provider.clone(),
         access_key_id: rule.acme_access_key_id.clone(),
         access_key_secret: rule.acme_access_key_secret.clone(),

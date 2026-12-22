@@ -119,7 +119,6 @@ svg {
 .window-frame {
   height: 100%;
   display: flex;
-  flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--color-border);
   border-radius: 12px;
@@ -154,16 +153,6 @@ svg {
   font-weight: 600;
   letter-spacing: -0.3px;
 }
-.app-navigation {
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
-  display: flex;
-  justify-content: center;
-  padding: 2px;
-  min-width: 0;
-  font: 400 12.5px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-}
 .selection-indicator {
   position: absolute;
   inset: 2px auto 2px 0;
@@ -171,12 +160,6 @@ svg {
   border-radius: 6px;
   pointer-events: none;
   transition: opacity .15s;
-}
-.app-navigation > .selection-indicator {
-  background: light-dark(#fff, rgb(255 255 255 / 15%));
-  box-shadow: 0 1px 2px light-dark(rgb(0 0 0 / 14%), rgb(0 0 0 / 30%)),
-    inset 0 0.5px 0 light-dark(transparent, rgb(255 255 255 / 8%)),
-    0 0 0 0.5px light-dark(rgb(0 0 0 / 8%), transparent);
 }
 .selection-indicator[data-visible="false"] {
   opacity: 0;
@@ -195,41 +178,10 @@ svg {
     transition-duration: .06s;
   }
 }
-.app-navigation button {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 24px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: light-dark(#63636b, #a1a1aa);
-  white-space: nowrap;
-  transition: color .18s cubic-bezier(.2, .8, .2, 1), transform .14s cubic-bezier(.2, .8, .2, 1);
-}
-.app-navigation button > svg {
-  display: none;
-}
-.app-navigation button:hover:not([aria-current]) {
-  color: var(--color-text-secondary);
-}
-.app-navigation button:active {
-  transform: scale(.96);
-}
 .chrome-action:hover {
   background: var(--color-soft);
   color: var(--color-text-primary);
 }
-.app-navigation button[aria-current="page"] {
-  color: light-dark(#1c1c21, #ededf1);
-}
-.titlebar-actions {
-  margin-left: auto;
-}
-.titlebar-actions,
 .window-controls {
   display: flex;
   align-items: center;
@@ -353,24 +305,6 @@ svg {
   letter-spacing: -0.3px;
   font-weight: 650;
 }
-.app-footer {
-  display: flex;
-  white-space: nowrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 15px;
-  flex-shrink: 0;
-  padding: 8px 18px;
-  border-top: 1px solid var(--color-border);
-  background: var(--color-window-bg);
-  font-size: 11px;
-  color: var(--color-text-secondary);
-}
-.app-footer > span:first-child {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
 .status-dot {
   display: inline-block;
   width: 5px;
@@ -475,73 +409,6 @@ svg {
 }
 .spinning {
   animation: spin 0.8s linear infinite;
-}
-@media (max-width: 950px) {
-  .titlebar {
-    gap: 12px;
-  }
-  .app-navigation button {
-    padding-inline: 8px;
-  }
-  .service-row {
-    gap: 8px;
-    padding: 13px;
-  }
-}
-@media (min-width: 761px) and (max-width: 900px) {
-  .titlebar:has(> .window-controls:not(.window-controls-macos)) .app-navigation button > svg {
-    display: block;
-  }
-  .titlebar:has(> .window-controls:not(.window-controls-macos)) .app-navigation button > span {
-    display: none;
-  }
-}
-@media (max-width: 760px) {
-  .titlebar {
-    flex-wrap: wrap;
-    gap: 10px;
-    padding-block: 12px;
-  }
-  .app-navigation {
-    position: relative;
-    left: auto;
-    transform: none;
-    order: 4;
-    flex-basis: 100%;
-    justify-content: space-between;
-    overflow-x: auto;
-  }
-  .window-frame[data-native-chrome="macos"] .titlebar {
-    padding-left: 14px;
-  }
-  .window-frame[data-native-chrome="macos"] .app-brand {
-    margin-left: 82px;
-  }
-  .overview-page, .device-ddns-stack, .rules-page, .logs-page {
-    height: auto;
-  }
-  .page-heading {
-    align-items: flex-start;
-  }
-}
-@media (max-width: 520px) {
-  .main-content {
-    padding: 10px 12px 16px;
-  }
-  .app-navigation button {
-    padding-inline: 8px;
-    font-size: 12px;
-  }
-  .page-heading {
-    flex-wrap: wrap;
-    gap: 12px;
-  }
-  .app-footer {
-    padding-inline: 12px;
-  }
-  .app-footer > span:last-child {
-    display: none;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   *,

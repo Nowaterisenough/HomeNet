@@ -124,6 +124,9 @@ fn service_summaries(
         services.push(ServiceSummary {
             id: format!("proxy:{}", rule.id),
             search_terms: Some(format!("{} {} {}", rule.remark, rule.listen_addr, rule.tls)),
+            cloud_account_name: (rule.tls == "auto")
+                .then(|| crate::cloud::account_name(config, &rule.cloud_account_id))
+                .flatten(),
             page: "proxy",
             name: rule.domain.clone(),
             detail: format!(

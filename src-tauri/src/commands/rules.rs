@@ -90,6 +90,7 @@ pub(super) async fn change_proxy_rules(
     if rules != read_config(&state.config)?.reverse_proxy_rules {
         let persisted = update_config(&state.config, |config| {
             config.reverse_proxy_rules.clone_from(&rules);
+            crate::cloud::restore_accounts(config);
             Ok(())
         });
         if let Err(error) = persisted {
@@ -255,12 +256,13 @@ pub async fn save_reverse_proxy_rule(
     mut rule: ReverseProxyRule,
 ) -> Result<ReverseProxyRule, String> {
     normalize_reverse_proxy_rule(&mut rule);
-    validate_reverse_proxy_rule(&rule)?;
     if rule.id.trim().is_empty() {
         rule.id = Uuid::new_v4().to_string();
     }
     let id = rule.id.clone();
     let rules = change_proxy_rules(&state, |rules| {
+        crate::cloud::resolve_proxy(&*read_config(&state.config)?, &mut rule)?;
+        validate_reverse_proxy_rule(&rule)?;
         merge_automatic_certificate(&mut rule, rules.iter().find(|r| r.id == id));
         upsert(rules, rule, |r| &r.id);
         Ok(())

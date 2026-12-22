@@ -32,6 +32,12 @@ pub struct AppConfig {
     pub ipv6_interface: String,
 
     #[serde(default)]
+    pub cloud_accounts: Vec<crate::cloud::CloudAccount>,
+
+    #[serde(default)]
+    pub default_cloud_account: String,
+
+    #[serde(default)]
     pub ddns: DdnsConfig,
 
     #[serde(default)]
@@ -59,9 +65,13 @@ pub struct DdnsConfig {
     pub provider: String,
 
     #[serde(default)]
+    pub cloud_account_id: String,
+
+    // Read pre-account TOML. Only the account stores credentials on disk.
+    #[serde(default, skip_serializing)]
     pub access_key_id: String,
 
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub access_key_secret: String,
 
     #[serde(default)]
@@ -89,9 +99,13 @@ pub struct DeviceDdnsConfig {
     pub provider: String,
 
     #[serde(default)]
+    pub cloud_account_id: String,
+
+    // Read pre-account TOML. Only the account stores credentials on disk.
+    #[serde(default, skip_serializing)]
     pub access_key_id: String,
 
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub access_key_secret: String,
 
     #[serde(default)]
@@ -212,9 +226,13 @@ pub struct ReverseProxyRule {
     pub acme_dns_provider: String,
 
     #[serde(default)]
+    pub cloud_account_id: String,
+
+    // Read pre-account TOML. Only the account stores credentials on disk.
+    #[serde(default, skip_serializing)]
     pub acme_access_key_id: String,
 
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub acme_access_key_secret: String,
 
     #[serde(default)]
@@ -715,6 +733,7 @@ fn normalize_app_config(config: &mut AppConfig) -> bool {
     for rule in &mut config.reverse_proxy_rules {
         changed |= normalize_reverse_proxy_rule(rule);
     }
+    changed |= crate::cloud::restore_accounts(config);
     changed |= normalize_webdav_config(&mut config.webdav);
     changed
 }
@@ -732,6 +751,8 @@ impl Default for AppConfig {
             start_minimized: false,
             log_level: default_log_level(),
             ipv6_interface: String::new(),
+            cloud_accounts: Vec::new(),
+            default_cloud_account: String::new(),
             ddns: DdnsConfig::default(),
             device_ddns: DeviceDdnsConfig::default(),
             device_ddns_configs: Vec::new(),
@@ -747,6 +768,7 @@ impl Default for DdnsConfig {
         Self {
             enabled: false,
             provider: default_provider(),
+            cloud_account_id: String::new(),
             access_key_id: String::new(),
             access_key_secret: String::new(),
             domain: String::new(),
@@ -763,6 +785,7 @@ impl Default for DeviceDdnsConfig {
         Self {
             enabled: false,
             provider: default_provider(),
+            cloud_account_id: String::new(),
             access_key_id: String::new(),
             access_key_secret: String::new(),
             domain: String::new(),
@@ -799,6 +822,7 @@ impl Default for ReverseProxyRule {
             certificate: String::new(),
             acme_email: String::new(),
             acme_dns_provider: default_acme_dns_provider(),
+            cloud_account_id: String::new(),
             acme_access_key_id: String::new(),
             acme_access_key_secret: String::new(),
             acme_dns_domain: String::new(),
@@ -881,7 +905,7 @@ pub fn load_config() -> AppConfig {
                 add_log(
                     "warn",
                     "配置",
-                    &format!("配置文件解析失败：{}，已使用默认配置", e),
+                    &format!("配置文件解析失败（位置 {:?}），已使用默认配置", e.span()),
                 );
                 AppConfig::default()
             }

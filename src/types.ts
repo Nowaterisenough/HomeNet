@@ -5,7 +5,8 @@ export type AppPage =
   | "proxy"
   | "webdav"
   | "logs"
-  | "settings";
+  | "settings"
+  | "cloud";
 export type ThemeMode = "system" | "light" | "dark";
 
 export interface AppConfig {
@@ -25,8 +26,7 @@ export interface AppConfig {
 export interface DdnsConfig {
   enabled: boolean;
   provider: string;
-  access_key_id: string;
-  access_key_secret: string;
+  cloud_account_id: string;
   domain: string;
   sub_domain: string;
   record_type: string;
@@ -101,8 +101,7 @@ export interface ReverseProxyRule {
   certificate: string;
   acme_email: string;
   acme_dns_provider: string;
-  acme_access_key_id: string;
-  acme_access_key_secret: string;
+  cloud_account_id: string;
   acme_dns_domain: string;
   acme_directory_url: string;
   certificate_path: string;
@@ -187,8 +186,7 @@ export interface LogEntry {
 export interface DeviceDdnsConfig {
   enabled: boolean;
   provider: string;
-  access_key_id: string;
-  access_key_secret: string;
+  cloud_account_id: string;
   domain: string;
   sub_domain: string;
   record_type: string;
@@ -218,3 +216,33 @@ export interface LanDevice {
   source: string;
   last_seen: string;
 }
+
+export interface CloudLink {
+  id: string;
+  kind: "devices" | "proxy" | "local";
+  name: string;
+  domain: string;
+  enabled: boolean;
+  status: string;
+  record_key?: [string, string, string];
+  expires_at: string;
+}
+export interface CloudAccount {
+  id: string;
+  name: string;
+  masked_key: string;
+  verify_domain: string;
+  is_default: boolean;
+  verified_at: number;
+  verification_failed: boolean;
+  links: CloudLink[];
+}
+export interface PageTarget {
+  module?: string;
+  id?: string;
+  record_key?: [string, string, string];
+  create?: boolean;
+  edit?: boolean;
+  accountId?: string;
+}
+export type Navigate = (page: AppPage, target?: PageTarget) => void;

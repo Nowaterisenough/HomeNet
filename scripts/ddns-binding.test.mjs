@@ -15,8 +15,7 @@ const base = () => ({
   ...defaultDeviceDdnsConfig,
   enabled: true,
   domain: "example.test",
-  access_key_id: "test-key",
-  access_key_secret: "test-secret",
+  cloud_account_id: "account-id",
   device_mac: mac,
   device_name: "Test device",
 });
@@ -33,7 +32,7 @@ const device = {
   last_seen: "",
 };
 
-test("new drafts copy account defaults but not the existing binding or runtime fields", () => {
+test("new drafts reuse DNS defaults but leave account selection to the account book", () => {
   const next = newDdnsDraft({
     ...base(),
     sub_domain: "old",
@@ -42,7 +41,8 @@ test("new drafts copy account defaults but not the existing binding or runtime f
     last_result: "success",
     last_online: true,
   });
-  assert.equal(next.access_key_id, "test-key");
+  assert.equal(next.cloud_account_id, "");
+  assert.equal("access_key_secret" in next, false);
   assert.equal(next.domain, "example.test");
   for (const key of ["sub_domain", "device_id", "selected_ip", "last_result"])
     assert.equal(next[key], "");
@@ -107,7 +107,7 @@ test("manual invalid MACs, missing credentials and invalid ranges fail validatio
         .error,
     );
   for (const changed of [
-    { access_key_secret: "" },
+    { cloud_account_id: "" },
     { domain: "" },
     { domain: "https://example.test" },
     { ttl: 0 },
