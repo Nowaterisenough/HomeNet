@@ -49,6 +49,7 @@ pub(super) async fn issue(
     state: &AppState,
     rule_id: &str,
     manual: bool,
+    progress: Option<Channel<String>>,
 ) -> Result<ReverseProxyRule, String> {
     // ACME orders share DNS challenge records and per-domain files. Serialize
     // them separately from listener changes so a slow order never blocks traffic.
@@ -79,14 +80,22 @@ pub(super) async fn issue(
     {
         return Ok(rule);
     }
+    let report = |stage: &'static str| {
+        if let Some(channel) = &progress {
+            let _ = channel.send(stage.to_owned());
+        }
+    };
     let result = match validate_reverse_proxy_rule(&rule) {
-        Ok(()) => crate::certificates::issue_certificate(&rule).await,
+        Ok(()) => crate::certificates::issue_certificate(&rule, &report).await,
         Err(error) => Err(error),
     };
     if result.is_err() {
         schedule.failed(key, Instant::now());
     } else {
         schedule.failures.remove(&key);
+    }
+    if result.is_ok() {
+        report("reload");
     }
     let updated = rules::change_proxy_rules(state, |rules| {
         let current = rules
@@ -102,7 +111,8 @@ pub(super) async fn issue(
     .await?;
     match result {
         Ok(_) => {
-            add_log(
+            crate::config::add_service_log(
+                format!("proxy:{rule_id}"),
                 "info",
                 "证书",
                 &format!("反代自动证书已签发：{}", rule.domain),
@@ -113,7 +123,8 @@ pub(super) async fn issue(
                 .ok_or_else(|| "反代规则已删除".into())
         }
         Err(error) => {
-            add_log(
+            crate::config::add_service_log(
+                format!("proxy:{rule_id}"),
                 "error",
                 "证书",
                 &format!("反代自动证书申请失败：{}，{error}", rule.domain),
@@ -150,7 +161,7 @@ pub(crate) async fn ensure_reverse_proxy_certificates(state: &AppState) {
             .collect()
     };
     for id in candidates {
-        let _ = issue(state, &id, false).await;
+        let _ = issue(state, &id, false, None).await;
     }
 }
 

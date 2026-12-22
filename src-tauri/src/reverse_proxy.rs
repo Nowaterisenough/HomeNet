@@ -246,7 +246,8 @@ fn prepare_tls_routes(
                         "证书错误"
                     },
                 );
-                add_log(
+                crate::config::add_service_log(
+                    format!("proxy:{}", route.id),
                     "warn",
                     "反代",
                     &format!("{} 证书加载失败：{error}", route.domain),
@@ -475,7 +476,7 @@ where
     let mut backend = match TcpStream::connect(&backend_addr).await {
         Ok(stream) => stream,
         Err(e) => {
-            add_log(
+            crate::config::add_service_log(format!("proxy:{}", route.id),
                 "error",
                 "反代",
                 &format!(
@@ -491,7 +492,7 @@ where
     };
 
     if let Err(e) = backend.write_all(&initial_bytes).await {
-        add_log(
+        crate::config::add_service_log(format!("proxy:{}", route.id),
             "debug",
             "反代",
             &format!(
@@ -504,7 +505,7 @@ where
 
     drop(initial_bytes);
     if let Err(e) = tokio::io::copy_bidirectional(&mut client, &mut backend).await {
-        add_log(
+        crate::config::add_service_log(format!("proxy:{}", route.id),
             "debug",
             "反代",
             &format!(
@@ -637,11 +638,20 @@ impl ReverseProxyManager {
                 return "正常";
             }
         }
+        // A shared listener can serve multiple domains. Only link unambiguous events.
+        let single_id = (routes.len() == 1).then(|| routes[0].id.clone());
+        let listener_log = |level: &str, message: &str| {
+            if let Some(id) = &single_id {
+                crate::config::add_service_log(format!("proxy:{id}"),level,"反代",message);
+            } else {
+                add_log(level,"反代",message);
+            }
+        };
         let tls = if mode == "https-terminate" {
             match build_tls_acceptor(&routes) {
                 Ok(acceptor) => Some(acceptor),
                 Err(error) => {
-                    add_log("error", "反代", &error);
+                    listener_log("error", &error);
                     return "证书错误";
                 }
             }
@@ -664,13 +674,11 @@ impl ReverseProxyManager {
                 let task = tokio::spawn(accept_loop(listener, mode, receiver));
                 self.active
                     .insert(key.to_string(), ActiveListener { config, task });
-                add_log("info", "反代", &format!("反代监听已启动：{endpoint}"));
+                listener_log("info", &format!("反代监听已启动：{endpoint}"));
                 "正常"
             }
             Err(error) => {
-                add_log(
-                    "error",
-                    "反代",
+                listener_log("error",
                     &format!("反代监听 {endpoint} 失败：{error}"),
                 );
                 if error.kind() == std::io::ErrorKind::AddrInUse {

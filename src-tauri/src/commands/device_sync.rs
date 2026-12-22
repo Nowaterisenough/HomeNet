@@ -95,7 +95,8 @@ pub(crate) async fn sync_due_devices(
                     );
                 } else {
                     let level = if result.failed { "error" } else { "info" };
-                    add_log(
+                    crate::config::add_service_log(
+                        crate::status_snapshot::binding_id(&result.binding),
                         level,
                         "设备DDNS",
                         &format!("设备 DDNS 定时同步：{domain}，{}", result.message),

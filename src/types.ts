@@ -68,6 +68,9 @@ export interface ServiceSummary {
   status: string;
   enabled: boolean;
   listen_port?: number;
+  protocol?: string;
+  search_terms?: string;
+  cloud_account_name?: string;
   record_key?: [string, string, string];
   certificate_expires_at?: string;
   renewal_failed?: boolean;
@@ -173,6 +176,7 @@ export interface NetworkInterfaceInfo {
 }
 
 export interface LogEntry {
+  service_id?: string;
   id: string;
   time: string;
   level: string;

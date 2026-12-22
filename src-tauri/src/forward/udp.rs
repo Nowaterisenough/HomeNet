@@ -1,5 +1,5 @@
 use super::format_socket_endpoint;
-use crate::config::{add_log, ForwardRule};
+use crate::config::{add_service_log, ForwardRule};
 use futures_util::{stream::FuturesUnordered, StreamExt};
 use std::collections::HashMap;
 use std::io;
@@ -69,7 +69,7 @@ async fn accept_loop(
                 let (size, address) = match packet {
                     Ok(packet) => packet,
                     Err(error) => {
-                        add_log("error", "转发", &format!("UDP [{rule_id}] 接收失败：{error}"));
+                        add_service_log(format!("forward:{rule_id}"), "error", "转发", &format!("UDP [{rule_id}] 接收失败：{error}"));
                         time::sleep(Duration::from_millis(100)).await;
                         continue;
                     }
@@ -77,7 +77,7 @@ async fn accept_loop(
                 if !clients.contains_key(&address) {
                     if clients.len() >= limit {
                         if Instant::now() >= warn_at {
-                            add_log("warn", "转发", &format!("UDP [{rule_id}] 已达 {limit} 个会话上限，暂不接收新客户端"));
+                            add_service_log(format!("forward:{rule_id}"), "warn", "转发", &format!("UDP [{rule_id}] 已达 {limit} 个会话上限，暂不接收新客户端"));
                             warn_at = Instant::now() + Duration::from_secs(60);
                         }
                         continue;
@@ -85,7 +85,7 @@ async fn accept_loop(
                     let target_socket = match connect_target(&target).await {
                         Ok(socket) => socket,
                         Err(error) => {
-                            add_log("error", "转发", &format!("UDP [{rule_id}] 创建通道失败：{error}"));
+                            add_service_log(format!("forward:{rule_id}"), "error", "转发", &format!("UDP [{rule_id}] 创建通道失败：{error}"));
                             continue;
                         }
                     };
@@ -96,7 +96,7 @@ async fn accept_loop(
                 let relay = clients.get_mut(&address).unwrap();
                 match relay.socket.send(&buffer[..size]).await {
                     Ok(_) => relay.last_activity = Instant::now(),
-                    Err(error) => add_log("debug", "转发", &format!("UDP [{rule_id}] 发送失败：{error}")),
+                    Err(error) => add_service_log(format!("forward:{rule_id}"), "debug", "转发", &format!("UDP [{rule_id}] 发送失败：{error}")),
                 }
             }
             Some((address, ready)) = replies.next(), if !replies.is_empty() => {
@@ -111,12 +111,12 @@ async fn accept_loop(
                         Ok(size) => {
                             relay.last_activity = Instant::now();
                             if let Err(error) = socket.send_to(&buffer[..size], address).await {
-                                add_log("debug", "转发", &format!("UDP [{rule_id}] 回复失败：{error}"));
+                                add_service_log(format!("forward:{rule_id}"), "debug", "转发", &format!("UDP [{rule_id}] 回复失败：{error}"));
                             }
                         }
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                         Err(error) => {
-                            add_log("debug", "转发", &format!("UDP [{rule_id}] 读取回复失败：{error}"));
+                            add_service_log(format!("forward:{rule_id}"), "debug", "转发", &format!("UDP [{rule_id}] 读取回复失败：{error}"));
                             clients.remove(&address);
                             continue;
                         }

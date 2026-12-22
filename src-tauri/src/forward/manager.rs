@@ -85,6 +85,32 @@ fn protocol_kinds(rule: &ForwardRule) -> Vec<ForwardProtocolKind> {
     }
 }
 
+/// Probe the same local endpoints as the real listener, without forwarding traffic.
+/// This is advisory. Only apply_rules can confirm the final bind.
+pub(crate) async fn check_port(rule: &ForwardRule, port: u16) -> std::io::Result<()> {
+    let endpoint = super::format_socket_endpoint(&rule.listen_addr, port, "::");
+    for protocol in protocol_kinds(rule) {
+        match protocol {
+            ForwardProtocolKind::Tcp => {
+                let addr = tokio::net::lookup_host(&endpoint)
+                    .await?
+                    .next()
+                    .ok_or(std::io::ErrorKind::AddrNotAvailable)?;
+                let socket = if addr.is_ipv4() {
+                    tokio::net::TcpSocket::new_v4()?
+                } else {
+                    tokio::net::TcpSocket::new_v6()?
+                };
+                socket.bind(addr)?;
+            }
+            ForwardProtocolKind::Udp => {
+                tokio::net::UdpSocket::bind(&endpoint).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
 impl ForwardManager {
     pub fn new() -> Self {
         Self {
@@ -118,7 +144,8 @@ impl ForwardManager {
             if !rule.enabled {
                 if let Some(mut active) = self.active.remove(&rule.id) {
                     stop_tasks(&mut active.tasks).await;
-                    add_log(
+                    crate::config::add_service_log(
+                        format!("forward:{}", rule.id),
                         "info",
                         "转发",
                         &format!("转发规则 [{}] 已禁用，监听已关闭", rule_label(rule)),
@@ -148,7 +175,8 @@ impl ForwardManager {
 
             if let Some(mut active) = self.active.remove(&rule.id) {
                 stop_tasks(&mut active.tasks).await;
-                add_log(
+                crate::config::add_service_log(
+                    format!("forward:{}", rule.id),
                     "info",
                     "转发",
                     &format!("转发规则 [{}] 配置已变更，正在重启监听", rule_label(rule)),
@@ -176,7 +204,8 @@ impl ForwardManager {
                 None => {
                     self.active
                         .insert(rule.id.clone(), ActiveListener { tasks, signature });
-                    add_log(
+                    crate::config::add_service_log(
+                        format!("forward:{}", rule.id),
                         "info",
                         "转发",
                         &format!(
@@ -197,7 +226,8 @@ impl ForwardManager {
                     let is_conflict = e.kind() == std::io::ErrorKind::AddrInUse;
                     let status = if is_conflict { "冲突" } else { "错误" };
                     if is_conflict {
-                        add_log(
+                        crate::config::add_service_log(
+                            format!("forward:{}", rule.id),
                             "warn",
                             "转发",
                             &format!(
@@ -207,7 +237,8 @@ impl ForwardManager {
                             ),
                         );
                     } else {
-                        add_log(
+                        crate::config::add_service_log(
+                            format!("forward:{}", rule.id),
                             "error",
                             "转发",
                             &format!("转发规则 [{}] 启动失败：{}", rule_label(rule), e),

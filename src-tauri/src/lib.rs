@@ -96,6 +96,7 @@ pub fn run() {
             commands::trigger_device_ddns_update,
             commands::rules::list_forward_rules,
             commands::rules::mutate_forward_rules,
+            commands::rules::check_forward_port,
             commands::rules::save_forward_rule,
             commands::rules::delete_forward_rule,
             commands::rules::enable_forward_rule,
@@ -332,7 +333,7 @@ fn record_device_ddns_offline(
             state, identity, None, DEVICE_DDNS_OFFLINE_RESULT.into(), Some(false), false,
         )?
     {
-        config::add_log("info", "设备DDNS", &format!(
+        config::add_service_log(status_snapshot::binding_id(config), "info", "设备DDNS", &format!(
             "设备 DDNS 检测到设备离线，等待上线后自动同步：{}", commands::device_ddns_domain(config)
         ));
     }

@@ -119,6 +119,30 @@ pub async fn list_forward_rules(state: State<'_, AppState>) -> Result<Vec<Forwar
 }
 
 #[tauri::command]
+pub async fn check_forward_port(
+    state: State<'_, AppState>,
+    rule_id: String,
+    port: u16,
+) -> Result<(), String> {
+    if port == 0 {
+        return Err("端口范围为 1–65535".into());
+    }
+    let rule = read_config(&state.config)?
+        .forward_rules
+        .iter()
+        .find(|r| r.id == rule_id)
+        .cloned()
+        .ok_or("规则已删除")?;
+    crate::forward::manager::check_port(&rule, port)
+        .await
+        .map_err(|err| match err.kind() {
+            std::io::ErrorKind::AddrInUse => format!("端口 {port} 已被占用"),
+            std::io::ErrorKind::PermissionDenied => format!("没有权限使用端口 {port}"),
+            _ => format!("无法监听端口 {port}，{err}"),
+        })
+}
+
+#[tauri::command]
 pub async fn save_forward_rule(
     state: State<'_, AppState>,
     mut rule: ForwardRule,
@@ -139,7 +163,8 @@ pub async fn save_forward_rule(
         .into_iter()
         .find(|r| r.id == id)
         .ok_or("转发规则已删除")?;
-    add_log(
+    crate::config::add_service_log(
+        format!("forward:{}", saved.id),
         "info",
         "转发",
         &format!(
@@ -245,7 +270,8 @@ pub async fn save_reverse_proxy_rule(
         .into_iter()
         .find(|r| r.id == id)
         .ok_or("反代规则已删除")?;
-    add_log(
+    crate::config::add_service_log(
+        format!("proxy:{}", saved.id),
         "info",
         "反代",
         &format!(

@@ -149,3 +149,52 @@ export function filterRules<T extends Rule>(
   );
   return { visible, counts, issues };
 }
+
+export function repairKind(service: ServiceSummary) {
+  const issue = serviceIssue(service);
+  if (!issue) return null;
+  if (service.page === "forward" && issue.label.includes("冲突")) return "port";
+  if (
+    service.page === "proxy" &&
+    service.renewal_failed !== undefined &&
+    /签发|到期|证书/.test(issue.label)
+  )
+    return "cert";
+  if (
+    service.page === "proxy" &&
+    service.certificate_expires_at &&
+    /签发|到期/.test(issue.label)
+  )
+    return "cert";
+  return null;
+}
+
+export function issueDescription(service: ServiceSummary) {
+  const kind = repairKind(service);
+  if (kind === "port")
+    return [service.protocol, "端口", service.listen_port, "已被占用"]
+      .filter(Boolean)
+      .join(" ");
+  if (
+    kind === "cert" &&
+    !service.renewal_failed &&
+    service.certificate_expires_at
+  ) {
+    const hint = certificateHint(service.certificate_expires_at);
+    if (hint && hint.tone !== "neutral") return "证书" + expiryText(hint.label);
+  }
+  return serviceIssue(service)?.label || service.detail;
+}
+
+export function serviceAction(service: ServiceSummary) {
+  const kind = repairKind(service);
+  if (kind === "cert") return "续签证书";
+  if (kind === "port") return "更改端口";
+  if (service.page === "devices") return "查看绑定";
+  if (service.page === "webdav") return "查看服务";
+  return "编辑规则";
+}
+
+export function expiryText(label: string) {
+  return label.replace(/^预计剩 (\d+) 天$/, "预计 $1 天后到期");
+}

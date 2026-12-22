@@ -18,6 +18,12 @@ pub struct ServiceSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     listen_port: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    protocol: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cloud_account_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    search_terms: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     record_key: Option<(String, String, String)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     certificate_expires_at: Option<String>,
@@ -41,6 +47,16 @@ pub struct ServiceOverview {
     logs: Vec<LogEntry>,
 }
 
+pub(crate) fn binding_id(binding: &config::DeviceDdnsConfig) -> String {
+    format!(
+        "ddns:{}:{}:{}:{}",
+        binding.provider,
+        commands::device_ddns_domain(binding),
+        binding.record_type,
+        binding.device_mac
+    )
+}
+
 fn service_summaries(
     config: &AppConfig,
     webdav: WebDavRuntimeStatus,
@@ -60,13 +76,14 @@ fn service_summaries(
     }
     for binding in bindings {
         services.push(ServiceSummary {
-            id: format!(
-                "ddns:{}:{}:{}:{}",
-                binding.provider,
-                commands::device_ddns_domain(&binding),
+            id: binding_id(binding),
+            search_terms: Some(format!(
+                "{} {} {} {}",
+                binding.device_mac,
                 binding.record_type,
-                binding.device_mac
-            ),
+                binding.selected_ip,
+                binding.last_synced_ip
+            )),
             page: "devices",
             name: commands::device_ddns_domain(&binding),
             detail: format!("设备 DDNS · {}", binding.device_name),
@@ -85,6 +102,7 @@ fn service_summaries(
     for rule in &config.forward_rules {
         services.push(ServiceSummary {
             id: format!("forward:{}", rule.id),
+            search_terms: Some(rule.listen_addr.clone()),
             page: "forward",
             name: if rule.remark.is_empty() {
                 format!("{} :{}", rule.protocol, rule.listen_port)
@@ -98,12 +116,14 @@ fn service_summaries(
             status: rule_status(rule.enabled, &rule.status),
             enabled: rule.enabled,
             listen_port: Some(rule.listen_port),
+            protocol: Some(rule.protocol.clone()),
             ..Default::default()
         });
     }
     for rule in &config.reverse_proxy_rules {
         services.push(ServiceSummary {
             id: format!("proxy:{}", rule.id),
+            search_terms: Some(format!("{} {} {}", rule.remark, rule.listen_addr, rule.tls)),
             page: "proxy",
             name: rule.domain.clone(),
             detail: format!(
@@ -113,6 +133,7 @@ fn service_summaries(
             status: rule_status(rule.enabled, &rule.status),
             enabled: rule.enabled,
             listen_port: Some(rule.listen_port),
+            protocol: Some(rule.protocol.clone()),
             certificate_expires_at: (rule.tls == "auto" && !rule.certificate_expires_at.is_empty())
                 .then(|| rule.certificate_expires_at.clone()),
             renewal_failed: (rule.tls == "auto").then_some(!rule.certificate_last_error.is_empty()),
@@ -164,7 +185,7 @@ pub async fn get_tray_snapshot(
 // paths or ACME errors to the overview. The tray uses the same service list.
 #[tauri::command]
 pub async fn get_service_overview(state: State<'_, AppState>) -> Result<ServiceOverview, String> {
-    service_overview(&state, 3).await
+    service_overview(&state, 4).await
 }
 
 async fn service_overview(state: &AppState, log_count: usize) -> Result<ServiceOverview, String> {
@@ -225,6 +246,11 @@ mod tests {
             1
         );
         assert_eq!(bindings.len(), 1);
+        assert_eq!(services[0].id, binding_id(&bindings[0]));
+        assert_eq!(
+            services[0].record_key,
+            config::device_ddns_record_key(&bindings[0])
+        );
     }
 
     #[test]

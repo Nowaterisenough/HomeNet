@@ -304,6 +304,9 @@ pub struct RuntimeStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LogEntry {
+    /// Service identity at event time. Never infer this from a human-readable label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_id: Option<String>,
     pub id: String,
     pub time: String,
     pub level: String,
@@ -937,10 +940,23 @@ fn get_log_buffer() -> &'static Mutex<VecDeque<LogEntry>> {
 
 /// Add a log entry to the in-memory ring buffer.
 pub fn add_log(level: &str, module: &str, message: &str) {
+    let id = match module {
+        "WebDAV" => Some("webdav".into()),
+        _ => None,
+    };
+    record_log(id, level, module, message);
+}
+
+pub fn add_service_log(id: String, level: &str, module: &str, message: &str) {
+    record_log(Some(id), level, module, message);
+}
+
+fn record_log(service_id: Option<String>, level: &str, module: &str, message: &str) {
     if level == "debug" && !tracing::enabled!(tracing::Level::DEBUG) {
         return;
     }
     let entry = LogEntry {
+        service_id,
         id: Uuid::new_v4().to_string(),
         time: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
         level: level.to_string(),
@@ -1031,6 +1047,7 @@ mod tests {
     #[test]
     fn log_cursor_returns_only_new_rows_and_recovers_after_eviction_or_clear() {
         let entry = |id: &str| LogEntry {
+            service_id: None,
             id: id.into(), time: String::new(), level: String::new(),
             module: String::new(), message: String::new(),
         };

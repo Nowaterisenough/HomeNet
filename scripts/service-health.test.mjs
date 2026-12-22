@@ -6,6 +6,8 @@ import {
   filterRules,
   ruleIssue,
   serviceIssues,
+  repairKind,
+  issueDescription,
 } from "../src/utils/serviceHealth.ts";
 import { filterLogs, logText } from "../src/utils/logs.ts";
 import { formatSyncTime } from "../src/utils/time.ts";
@@ -155,4 +157,14 @@ test("an old sync is distinguishable from today's sync in local time", () => {
     "2025-12-10 23:51",
   );
   assert.equal(formatSyncTime("", "暂无", today), "暂无");
+});
+
+test("quick actions distinguish port conflicts, automatic renewal and manual TLS", () => {
+  const conflict = { ...forward, page: "forward", status: "冲突" };
+  assert.equal(repairKind(conflict), "port");
+  assert.equal(issueDescription(conflict), "TCP 端口 9000 已被占用");
+  assert.equal(repairKind({ ...conflict, enabled: false }), null);
+  const tls = { page: "proxy", status: "证书错误", enabled: true };
+  assert.equal(repairKind(tls), null);
+  assert.equal(repairKind({ ...tls, renewal_failed: true }), "cert");
 });

@@ -1,5 +1,5 @@
 use super::format_socket_endpoint;
-use crate::config::{add_log, ForwardRule};
+use crate::config::{add_service_log, ForwardRule};
 use tokio::io;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
@@ -18,7 +18,8 @@ pub async fn spawn_forwarder(rule: &ForwardRule) -> io::Result<JoinHandle<()>> {
                     tokio::spawn(async move { relay(incoming, &target, &id).await });
                 }
                 Err(error) => {
-                    add_log(
+                    add_service_log(
+                        format!("forward:{rule_id}"),
                         "error",
                         "转发",
                         &format!("转发规则 [{rule_id}] 接收连接失败：{error}"),
@@ -35,7 +36,8 @@ async fn relay(mut incoming: TcpStream, target_addr: &str, rule_id: &str) {
     let mut target = match TcpStream::connect(target_addr).await {
         Ok(t) => t,
         Err(e) => {
-            add_log(
+            add_service_log(
+                format!("forward:{rule_id}"),
                 "error",
                 "转发",
                 &format!(
@@ -47,7 +49,8 @@ async fn relay(mut incoming: TcpStream, target_addr: &str, rule_id: &str) {
         }
     };
 
-    add_log(
+    add_service_log(
+        format!("forward:{rule_id}"),
         "debug",
         "转发",
         &format!("转发规则 [{}] 数据转发开始 → {}", rule_id, target_addr),
@@ -55,14 +58,16 @@ async fn relay(mut incoming: TcpStream, target_addr: &str, rule_id: &str) {
 
     // A half-close in one direction must still allow the peer to finish its reply.
     if let Err(error) = io::copy_bidirectional(&mut incoming, &mut target).await {
-        add_log(
+        add_service_log(
+            format!("forward:{rule_id}"),
             "debug",
             "转发",
             &format!("转发规则 [{rule_id}] 数据转发异常：{error}"),
         );
     }
 
-    add_log(
+    add_service_log(
+        format!("forward:{rule_id}"),
         "debug",
         "转发",
         &format!("转发规则 [{}] 数据转发结束", rule_id),

@@ -1628,7 +1628,8 @@ pub async fn create_device_ddns_config(
 ) -> Result<DeviceDdnsConfig, String> {
     let binding = update_config(&state.config, |cfg| create_device_binding(cfg, config))?;
     state.ddns_config_changed.send_replace(());
-    add_log(
+    crate::config::add_service_log(
+        crate::status_snapshot::binding_id(&binding),
         "info",
         "设备DDNS",
         &format!("已新增设备 DDNS 绑定：{}", device_ddns_domain(&binding)),
@@ -1644,11 +1645,13 @@ pub async fn save_device_ddns_config(
 ) -> Result<(), String> {
     let domain = device_ddns_domain(&config);
     let device_name = config.device_name.trim().to_string();
+    let service_id = crate::status_snapshot::binding_id(&config);
     update_config(&state.config, |cfg| {
         save_device_binding(cfg, config, original_record_key.as_ref())
     })?;
     state.ddns_config_changed.send_replace(());
-    add_log(
+    crate::config::add_service_log(
+        service_id,
         "info",
         "设备DDNS",
         &format!(
@@ -1778,7 +1781,8 @@ pub async fn trigger_device_ddns_update(
                 ),
             }
 
-            add_log(
+            crate::config::add_service_log(
+                crate::status_snapshot::binding_id(&device_config),
                 "info",
                 "设备DDNS",
                 &format!("设备 DDNS 手动更新完成：{} -> {}，{}", domain, ip, result),
@@ -1811,7 +1815,8 @@ pub async fn trigger_device_ddns_update(
                 ),
             }
 
-            add_log(
+            crate::config::add_service_log(
+                crate::status_snapshot::binding_id(&device_config),
                 "error",
                 "设备DDNS",
                 &format!("设备 DDNS 手动更新失败：{}，{}", domain, error),
@@ -1823,10 +1828,13 @@ pub async fn trigger_device_ddns_update(
 
 #[tauri::command]
 pub async fn issue_reverse_proxy_certificate(
+    webview: tauri::Webview,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
     state: State<'_, AppState>,
     rule_id: String,
 ) -> Result<ReverseProxyRule, String> {
-    renewals::issue(&state, &rule_id, true).await
+    let progress = progress.map(|id| id.channel_on(webview));
+    renewals::issue(&state, &rule_id, true, progress).await
 }
 
 #[tauri::command]

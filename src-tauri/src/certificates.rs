@@ -1,4 +1,4 @@
-use crate::config::{add_log, DdnsConfig, ReverseProxyRule};
+use crate::config::{DdnsConfig, ReverseProxyRule};
 use crate::ddns::aliyun::AliyunDdns;
 use chrono::{DateTime, Duration, Utc};
 use instant_acme::{
@@ -190,12 +190,13 @@ fn write_certificate_files(
     Ok(())
 }
 
-pub async fn issue_certificate(rule: &ReverseProxyRule) -> Result<IssuedCertificate, String> {
+pub async fn issue_certificate(rule: &ReverseProxyRule, report: &impl Fn(&'static str)) -> Result<IssuedCertificate, String> {
     if !rule.tls.trim().eq_ignore_ascii_case("auto") {
         return Err("当前反代规则未启用 ACME 自动证书".to_string());
     }
 
     let domain = rule.domain.trim().trim_end_matches('.').to_ascii_lowercase();
+    report("order");
     let paths = default_certificate_file_paths(&domain)?;
     let dns = AliyunDdns::new(acme_dns_config(rule));
     let account =
@@ -208,6 +209,7 @@ pub async fn issue_certificate(rule: &ReverseProxyRule) -> Result<IssuedCertific
 
     let mut cleanup_records = Vec::<(String, String)>::new();
     let result = async {
+        report("verify");
         let mut authorizations = order.authorizations();
         while let Some(result) = authorizations.next().await {
             let mut authz = result.map_err(|e| format!("读取 ACME 授权失败: {}", e))?;
@@ -225,7 +227,9 @@ pub async fn issue_certificate(rule: &ReverseProxyRule) -> Result<IssuedCertific
             let value = challenge.key_authorization().dns_value();
             dns.upsert_txt_record(&rr, &value, 600).await?;
             cleanup_records.push((rr, value));
+            report("dns");
             tokio::time::sleep(StdDuration::from_secs(DNS_PROPAGATION_WAIT_SECS)).await;
+            report("verify");
             challenge
                 .set_ready()
                 .await
@@ -240,6 +244,7 @@ pub async fn issue_certificate(rule: &ReverseProxyRule) -> Result<IssuedCertific
             return Err(format!("ACME 订单未就绪: {:?}", status));
         }
 
+        report("issue");
         let private_key_pem = order
             .finalize()
             .await
@@ -249,6 +254,7 @@ pub async fn issue_certificate(rule: &ReverseProxyRule) -> Result<IssuedCertific
             .await
             .map_err(|e| format!("下载 ACME 证书失败: {}", e))?;
 
+        report("store");
         write_certificate_files(&paths, &cert_chain_pem, &private_key_pem)?;
         let issued_at = Utc::now();
         Ok(IssuedCertificate {
@@ -262,7 +268,8 @@ pub async fn issue_certificate(rule: &ReverseProxyRule) -> Result<IssuedCertific
 
     for (rr, value) in cleanup_records {
         if let Err(error) = dns.delete_txt_record(&rr, &value).await {
-            add_log(
+            crate::config::add_service_log(
+                format!("proxy:{}",rule.id),
                 "warn",
                 "证书",
                 &format!("清理 ACME TXT 记录失败：{} -> {}，{}", rr, value, error),
