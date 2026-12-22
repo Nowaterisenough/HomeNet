@@ -69,3 +69,14 @@ test("switch animations respect the system motion preference", () => {
   assert.match(source("src/components/RuleList.tsx"), /useSwitchMotion<[^>]+>\(filter\)/);
   assert.match(source("src/components/TrayStatus.tsx"), /useSwitchMotion<[^>]+>\(tab\)/);
 });
+
+test("the collapsed macOS rail reserves a row for native controls and the tray has its own toolbar", () => {
+  const desktop = source("src/styles/desktop.css");
+  const tray = source("src/components/TrayStatus.tsx");
+  const macRail = /\.folded:not\(\.custom-controls\) \.sidebar \.titlebar\s*\{([^}]+)\}/.exec(desktop)?.[1] ?? "";
+  assert.match(macRail, /display:\s*grid/);
+  const reserved = Number(/grid-template-rows:\s*(\d+)px/.exec(macRail)?.[1]);
+  assert.ok(reserved > mac.app.windows[0].trafficLightPosition.y + 12);
+  assert.match(desktop, /\.folded:not\(\.custom-controls\) \.fold-trigger\s*\{[^}]*grid-row:\s*2/);
+  assert.doesNotMatch(tray, /className="(?:app-brand|titlebar-actions)"/);
+});

@@ -209,13 +209,7 @@ button:is(
 }
 .folded
   .sidebar
-  :is(
-    .titlebar,
-    .search-trigger,
-    .settings-link,
-    .app-brand,
-    .app-navigation button
-  ) {
+  :is(.search-trigger, .settings-link, .app-brand, .app-navigation button) {
   padding: 0;
   justify-content: center;
 }
@@ -229,11 +223,22 @@ button:is(
   width: 100%;
   flex: none;
 }
-.folded .sidebar .titlebar {
-  height: 79px;
-  flex-direction: column;
-  justify-content: flex-end;
-  gap: 9px;
+/* AppKit paints the traffic lights over the webview, outside its layout.
+   Reserve their entire first row, even when there are no DOM window controls. */
+.window-frame.folded .sidebar .titlebar {
+  padding: 0;
+  gap: 0;
+  justify-content: center;
+}
+.window-frame.folded:not(.custom-controls) .sidebar .titlebar {
+  display: grid;
+  height: 80px;
+  grid-template-rows: 48px 32px;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+}
+.folded:not(.custom-controls) .fold-trigger {
+  grid-row: 2;
 }
 .folded .sidebar .chrome-update {
   font-size: 0;
@@ -245,6 +250,13 @@ button:is(
 }
 .folded[data-native-chrome="macos"] .sidebar {
   padding-inline: 12px;
+  /* Fade in the divider below the native controls on the 70px rail. */
+  border-right-color: transparent;
+  background:
+    linear-gradient(var(--color-window-bg) 40px, transparent 78px) border-box,
+    linear-gradient(160deg, #6e8fd209, transparent 56%) padding-box,
+    linear-gradient(var(--color-sidebar), var(--color-sidebar)) padding-box,
+    var(--color-border);
 }
 .main-content .page-heading,
 .main-content .runtime-panel > .panel-header {
@@ -411,6 +423,9 @@ button:is(
   }
   .sidebar button {
     justify-content: center;
+  }
+  .window-frame[data-native-chrome="macos"]:not(.folded) .sidebar {
+    padding-top: 48px;
   }
   .main-content :is(.device-ddns-stack, .rules-page, .logs-page) {
     height: auto;
