@@ -339,7 +339,8 @@
   min-height: 60px;
   position: relative;
 }
-.binding-item + .binding-item:before {
+.binding-item + .binding-item:before,
+.dav-line + .dav-line:before {
   position: absolute;
   top: 0;
   left: var(--pad);
@@ -514,6 +515,81 @@
   display: none;
 }
 
+/* WebDAV and settings use the same row rhythm. */
+.dav-overview {
+  display: grid;
+  gap: 20px;
+}
+.dav-line,
+.dav-hint,
+.dav-user {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.dav-line {
+  position: relative;
+  padding: 12px var(--pad);
+  min-height: 57px;
+  font-size: 13.5px;
+}
+.dav-line h2 {
+  font-size: 15px;
+  margin-bottom: 2px;
+}
+.dav-line > *:nth-child(2) {
+  margin-left: auto;
+}
+.dav-line .dav-logo + div {
+  margin-left: 0;
+  margin-right: auto;
+}
+.dav-line .dav-logo {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: var(--color-primary-soft);
+  color: var(--color-primary-text);
+  display: grid;
+  place-items: center;
+}
+.dav-line .text-button,
+.dav-line .clip {
+  max-width: 78%;
+  min-width: 0;
+}
+.dav-line .clip {
+  font-size: 13px;
+}
+.dav-line .text-button > .clip {
+  max-width: none;
+}
+.dav-user {
+  background: none;
+  border: 0;
+  padding: 4px 0;
+  text-align: left;
+  min-width: 0;
+  gap: 8px;
+}
+.dav-user .clip {
+  max-width: none;
+}
+.dav-user svg {
+  color: var(--color-text-muted);
+}
+.dav-user:hover {
+  color: var(--color-primary-text);
+}
+.dav-hint {
+  color: var(--color-text-muted);
+  font-size: 12px;
+  gap: 8px;
+}
+.dav-hint .text-button {
+  margin-left: auto;
+  white-space: nowrap;
+}
 .runtime-panel .runtime-list > div {
   min-height: 57px;
   padding-inline: var(--pad);
@@ -566,6 +642,9 @@
   .log-panel :is(.log-head, .log-row) {
     grid-template-columns: 72px 55px 79px minmax(0, 1fr) 27px;
     gap: 9px;
+  }
+  .dav-hint {
+    font-size: 11.5px;
   }
 }
 @media (max-height: 680px) {

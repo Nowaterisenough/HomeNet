@@ -70,7 +70,7 @@ function accountFromView(account: WebDavAccountView): EditableAccount {
     enabled: account.enabled,
     password: "",
     passwordConfigured: account.password_configured,
-    lastUsed: account.last_used,
+    lastUsed: account.last_used || "",
   };
 }
 
@@ -187,9 +187,9 @@ export default function WebDavPanel({
     setSettingsOpen(true);
   }
 
-  async function saveSettings() {
-    const listenPort = parsePort(draft.listenPort);
-    if (!draft.rootPath.trim() && draft.enabled) {
+  async function saveSettings(current = draft, records = draftAccounts) {
+    const listenPort = parsePort(current.listenPort);
+    if (!current.rootPath.trim() && current.enabled) {
       showMessage("请选择共享目录", "error");
       return;
     }
@@ -198,12 +198,12 @@ export default function WebDavPanel({
       return;
     }
     const payload: SaveWebDavConfigRequest = {
-      enabled: draft.enabled,
-      root_path: draft.rootPath.trim(),
-      listen_addr: draft.listenAddress.trim() || "127.0.0.1",
+      enabled: current.enabled,
+      root_path: current.rootPath.trim(),
+      listen_addr: current.listenAddress.trim() || "127.0.0.1",
       listen_port: listenPort,
-      global_read_only: draft.globalReadOnly,
-      accounts: draftAccounts.map((account) => ({
+      global_read_only: current.globalReadOnly,
+      accounts: records.map((account) => ({
         id: account.id.startsWith("new-") ? "" : account.id,
         username: account.username.trim(),
         password: account.password,
@@ -231,6 +231,18 @@ export default function WebDavPanel({
     } finally {
       setSaving(false);
     }
+  }
+
+  const blocked = loading || toggling || saving || testing;
+  function updateAccess(
+    id: string,
+    change: Partial<Pick<EditableAccount, "access" | "enabled">>,
+  ) {
+    if (blocked) return;
+    void saveSettings(
+      settings,
+      accounts.map((a) => (a.id === id ? { ...a, ...change } : a)),
+    );
   }
 
   async function toggleService(enabled: boolean) {
@@ -361,156 +373,201 @@ export default function WebDavPanel({
   }
 
   useEffect(() => {
-    if (settingsOpen) return;
+    if (settingsOpen || saving || toggling) return;
     return pollWhileVisible(loadConfig, 30000);
-  }, [settingsOpen]);
+  }, [settingsOpen, saving, toggling]);
 
   return (
     <>
-      <PageHeading title="文件服务" actions={
-        <button className="btn btn-secondary" disabled={loading || saving || toggling || testing} onClick={loadConfig}>
-          <RefreshCw size={14} className={loading ? "spinning" : ""} /> 刷新
-        </button>
-      } />
-      {message && !settingsOpen ? (
-        <p className={`status-message msg-${messageType}`} role="status">
+      <PageHeading
+        title="文件服务"
+        actions={
+          <>
+            <button
+              className="chrome-action"
+              type="button"
+              disabled={blocked}
+              title="刷新"
+              aria-label="刷新"
+              onClick={loadConfig}
+            >
+              <RefreshCw size={15} className={loading ? "spinning" : ""} />
+            </button>
+            <button
+              className="btn btn-secondary"
+              disabled={blocked}
+              onClick={() => openSettings()}
+            >
+              <Settings2 size={15} />
+              编辑配置
+            </button>
+          </>
+        }
+      />
+      {message && !settingsOpen && (
+        <p className={"status-message msg-" + messageType} role="status">
           {message}
         </p>
-      ) : null}
-      <div className="webdav-page-grid">
+      )}
+      <div className="dav-overview">
         <section className="panel webdav-panel">
-          <header className="panel-header">
-            <h2>WebDAV 服务</h2>
-            <div className="toolbar">
+          <div className="dav-line">
+            <span className="dav-logo">
+              <FolderOpen size={22} />
+            </span>
+            <div>
+              <h2>WebDAV</h2>
               <span
-                className={`state-label ${status.state === "running" ? "tone-success" : status.state === "error" ? "tone-error" : "tone-neutral"}`}
+                className={
+                  "state-label tone-" +
+                  (status.state === "running"
+                    ? "success"
+                    : status.state === "error"
+                      ? "error"
+                      : "neutral")
+                }
                 title={status.message}
               >
-                <span className="status-dot" />
+                <i className="status-dot" />
                 {serviceStatus}
               </span>
-              <label className="toggle-switch">
-                <input
-                  type="checkbox"
-                  aria-label="启用 WebDAV 服务"
-                  checked={settings.enabled}
-                  disabled={loading || toggling || saving}
-                  onChange={(event) => toggleService(event.target.checked)}
-                />
-                <span className="toggle-slider" />
-              </label>
             </div>
-          </header>
-          <div className="webdav-service-summary">
-            <div className="binding-preview">
-              <span className="text-muted">访问地址</span>
-              <p className="mono">{endpoint}</p>
-            </div>
-            <dl className="detail-list">
-              <div>
-                <dt>共享目录</dt>
-                <dd className="mono">
-                  {settings.rootPath || "尚未选择共享目录"}
-                </dd>
-              </div>
-              <div>
-                <dt>监听地址</dt>
-                <dd className="mono">{settings.listenAddress}</dd>
-              </div>
-              <div>
-                <dt>监听端口</dt>
-                <dd className="mono">{settings.listenPort}</dd>
-              </div>
-              <div>
-                <dt>服务模式</dt>
-                <dd>{settings.globalReadOnly ? "全局只读" : "按账号权限"}</dd>
-              </div>
-            </dl>
-            <div className="toolbar">
-              <button className="btn btn-secondary" onClick={copyEndpoint}>
-                <Copy size={14} />
-                复制地址
-              </button>
-              <button
-                className="btn btn-secondary"
-                disabled={status.state !== "running" || testing}
-                onClick={testConnection}
-              >
-                <Activity size={14} />
-                {testing ? "正在测试" : "测试连接"}
-              </button>
-              <button
-                className="btn btn-primary"
-                disabled={loading || toggling}
-                onClick={() => openSettings()}
-              >
-                <Settings2 size={14} />
-                服务设置
-              </button>
-            </div>
+            <button
+              className="text-button"
+              disabled={blocked || status.state !== "running"}
+              onClick={testConnection}
+            >
+              <Activity size={14} />
+              {testing ? "测试中" : "测试连接"}
+            </button>
+            <label className="toggle-switch">
+              <input
+                aria-label="启用 WebDAV 服务"
+                type="checkbox"
+                checked={settings.enabled}
+                disabled={blocked}
+                onChange={(e) => toggleService(e.target.checked)}
+              />
+              <span className="toggle-slider" />
+            </label>
+          </div>
+          <div className="dav-line">
+            <span>服务地址</span>
+            <button
+              title={"复制地址 " + endpoint}
+              onClick={copyEndpoint}
+              className="text-button"
+            >
+              <span className="mono clip">{endpoint}</span>
+              <Copy size={14} />
+            </button>
+          </div>
+          <div className="dav-line">
+            <span>共享目录</span>
+            <span className="clip subtle" title={settings.rootPath}>
+              {settings.rootPath || "尚未选择共享目录"}
+            </span>
+          </div>
+          <div className="dav-line">
+            <span>全局只读</span>
+            <label className="toggle-switch">
+              <input
+                type="checkbox"
+                checked={settings.globalReadOnly}
+                aria-label="全局只读"
+                disabled={blocked}
+                onChange={(e) =>
+                  void saveSettings(
+                    { ...settings, globalReadOnly: e.target.checked },
+                    accounts,
+                  )
+                }
+              />
+              <span className="toggle-slider" />
+            </label>
           </div>
         </section>
-        <div>
-          <section className="panel">
-            <header className="panel-header">
-              <h2>
-                访问账号 <small>{activeAccounts.length} 已启用</small>
-              </h2>
-              <button
-                className="text-button"
-                disabled={loading || toggling}
-                onClick={() => openSettings("accounts")}
-              >
-                <Users size={14} />
-                账号管理
-              </button>
-            </header>
+        <section>
+          <div className="titleLine">
+            <h2>共享账号</h2>
+            <span className="count" title="已启用账号">
+              {activeAccounts.length}
+            </span>
+            <button
+              className="text-button"
+              disabled={blocked}
+              onClick={() => openSettings("accounts")}
+            >
+              <Users size={14} />
+              账号管理
+            </button>
+          </div>
+          <div className="panel">
             {!accounts.length ? (
-              <div className="empty-state">暂无访问账号，请先添加账号。</div>
+              <p className="empty-state">暂无共享账号</p>
             ) : (
               accounts.map((account) => (
-                <button
-                  type="button"
-                  className="service-row"
-                  key={account.id}
-                  disabled={loading || toggling}
-                  onClick={() => {
-                    openSettings("accounts");
-                    selectAccount(account);
-                  }}
-                >
-                  <span className="webdav-account-avatar">
-                    {account.username.slice(0, 1).toUpperCase()}
-                  </span>
-                  <span className="service-copy">
-                    <strong>{account.username}</strong>
-                    <small>
-                      {account.access === "read-write"
-                        ? "读写权限"
-                        : "只读权限"}{" "}
-                      · {accountLastUsed(account)}
-                    </small>
-                  </span>
-                  <span
-                    className={`badge ${account.enabled ? "" : "badge-neutral"}`}
+                <div key={account.id} className="dav-line">
+                  <button
+                    className="dav-user"
+                    disabled={blocked}
+                    title={
+                      "编辑 " +
+                      account.username +
+                      " · " +
+                      accountLastUsed(account)
+                    }
+                    onClick={() => {
+                      openSettings("accounts");
+                      selectAccount(account);
+                    }}
                   >
-                    {account.enabled ? "已启用" : "已停用"}
-                  </span>
-                  <Pencil size={14} />
-                </button>
+                    <span className="clip">{account.username}</span>
+                    <Pencil size={13} />
+                  </button>
+                  {settings.globalReadOnly ? (
+                    <span className="subtle" title="已启用全局只读">
+                      只读
+                    </span>
+                  ) : (
+                    <select
+                      className="level-select"
+                      aria-label={account.username + " 的访问权限"}
+                      value={account.access}
+                      disabled={blocked}
+                      onChange={(e) =>
+                        updateAccess(account.id, {
+                          access: e.target.value as AccountAccess,
+                        })
+                      }
+                    >
+                      <option value="read-only">只读</option>
+                      <option value="read-write">读写</option>
+                    </select>
+                  )}
+                  <label className="toggle-switch">
+                    <input
+                      type="checkbox"
+                      checked={account.enabled}
+                      aria-label={"启用 " + account.username}
+                      disabled={blocked}
+                      onChange={(e) =>
+                        updateAccess(account.id, { enabled: e.target.checked })
+                      }
+                    />
+                    <span className="toggle-slider" />
+                  </label>
+                </div>
               ))
             )}
-          </section>
-          <div className="webdav-security-note">
-            <ShieldCheck size={20} />
-            <div>
-              <strong>需要从公网访问？</strong>
-              <p>使用 HTTPS 反向代理提供加密入口，并保留本机监听地址。</p>
-              <button className="text-button" onClick={onOpenProxy}>
-                配置反向代理
-              </button>
-            </div>
           </div>
+        </section>
+        <div className="dav-hint">
+          <ShieldCheck size={16} />
+          公网访问请使用 HTTPS 反向代理，并让 WebDAV 仅监听本机。
+          <button type="button" className="text-button" onClick={onOpenProxy}>
+            配置反向代理
+          </button>
         </div>
       </div>
 
@@ -532,7 +589,7 @@ export default function WebDavPanel({
               <button
                 className="btn btn-primary"
                 disabled={saving}
-                onClick={saveSettings}
+                onClick={() => saveSettings()}
               >
                 {saving ? "正在保存" : "保存服务"}
               </button>
@@ -540,7 +597,9 @@ export default function WebDavPanel({
           }
         >
           <nav className="webdav-tabs" aria-label="WebDAV 设置分类">
-            <SelectionIndicator selectedIndex={activeTab === "service" ? 0 : 1} />
+            <SelectionIndicator
+              selectedIndex={activeTab === "service" ? 0 : 1}
+            />
             <button
               aria-pressed={activeTab === "service"}
               type="button"
